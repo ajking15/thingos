@@ -90,6 +90,15 @@ jobs:
             ghcr.io/siemens/kas/kas:4.7 \
             kas build /repo/image/kas/thingos.yml --target "${TARGET}"
 
+      - name: Print BitBake failure logs on error
+        if: failure()
+        run: |
+          for f in /tmp/yocto-work/build/tmp/work/superbird-poky-linux/thingos-prod-image/*/temp/log.do_*; do
+            [ -f "$f" ] || continue
+            echo "=== $f ==="
+            tail -60 "$f"
+          done
+
       - name: Collect Terbium flashthing zip and deploy artifacts
         run: |
           mkdir -p deploy-out

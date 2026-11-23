@@ -23,7 +23,6 @@ SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 RDEPENDS:${PN} = " \
     weston \
     chromium-ozone-wayland \
-    mesa \
     systemd \
 "
 
