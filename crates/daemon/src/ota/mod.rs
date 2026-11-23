@@ -10,7 +10,7 @@ use anyhow::{bail, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
-use tracing::{info, warn};
+use tracing::info;
 
 use self::swupdate::{
     validate_swu_magic, FallbackSwupdateWriter, InMemoryEnvBackend, Slot, SwupdateWriter,
@@ -211,7 +211,7 @@ impl OtaManager {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            warn!("Host dev mode: simulated A/B OTA reboot");
+            tracing::warn!("Host dev mode: simulated A/B OTA reboot");
         }
         Ok(())
     }

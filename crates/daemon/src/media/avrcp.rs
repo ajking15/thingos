@@ -271,16 +271,16 @@ async fn run_loop<F>(
                 }
                 if let Some(track_val) = player.get("Track") {
                     if let Ok(dict) = track_val.downcast_ref::<zbus::zvariant::Dict>() {
-                        if let Ok(Some(t)) = dict.get::<str, String>("Title") {
+                        if let Ok(Some(t)) = dict.get::<&str, String>(&"Title") {
                             snap.track.title = t;
                         }
-                        if let Ok(Some(a)) = dict.get::<str, String>("Artist") {
+                        if let Ok(Some(a)) = dict.get::<&str, String>(&"Artist") {
                             snap.track.artist = a;
                         }
-                        if let Ok(Some(al)) = dict.get::<str, String>("Album") {
+                        if let Ok(Some(al)) = dict.get::<&str, String>(&"Album") {
                             snap.track.album = al;
                         }
-                        if let Ok(Some(d)) = dict.get::<str, u32>("Duration") {
+                        if let Ok(Some(d)) = dict.get::<&str, u32>(&"Duration") {
                             snap.track.duration_ms = d as u64;
                         }
                     }
