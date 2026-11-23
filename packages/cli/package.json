@@ -1,0 +1,13 @@
+{
+  "name": "@superbird/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ctapp": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "echo '@superbird/cli is executed directly by Bun'",
+    "test": "bun test"
+  }
+}

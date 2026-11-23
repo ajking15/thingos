@@ -1,0 +1,622 @@
+//! Shared daemon state: media/system status, the single-active-app lifecycle, and the
+//! registry of homescreen widget instances rendered in QuickJS sandboxes.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::json;
+use superbird_protocol::{
+    AppManifest, DaemonEvent, HardwareButton, InputEvent, MediaState, PressKind, ShellCommand,
+    SystemStatus, WidgetColor, WidgetNode, WidgetSize, WidgetSnapshot, WidgetTextStyle,
+};
+use superbird_widget_runtime::WidgetSandbox;
+use tokio::sync::{broadcast, Mutex};
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::cgroup::AppLifecycleManager;
+use crate::hardware::display::DisplayController;
+use crate::input::evdev::spawn_evdev_listener;
+use crate::installer::{safe_relative, AppInstaller};
+use crate::lifecycle::psi::{
+    read_proc_meminfo, read_proc_psi, MemoryPressure, WatchdogAction, WatchdogConfig,
+};
+use crate::media::cast::CastManager;
+use crate::media::spotify::SpotifyConfig;
+use crate::media::{MediaBridge, MediaCommand};
+use crate::ota::OtaManager;
+
+pub const HOME_ASSISTANT_APP_ID: &str = "019a4f12-8b3c-7000-8000-000000000001";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub bind_addr: String,
+    /// Optional loopback-only listener for the WebView app runtime (default `127.0.0.1:8892`).
+    pub app_bind_addr: Option<String>,
+    pub apps_dir: PathBuf,
+    /// Optional monorepo `packages/apps` dir scanned as a fallback for un-installed dev apps.
+    pub dev_apps_dir: Option<PathBuf>,
+    /// When set, `POST /api/apps/install` and `DELETE /api/apps/:id` require `Authorization: Bearer <token>`.
+    pub install_token: Option<String>,
+    pub max_bundle_bytes: usize,
+    /// Base URL used for launching web apps (`<base>/apps/<id>/<entry>`).
+    pub app_base_url: String,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let bind_addr = std::env::var("SUPERBIRD_ADDR").unwrap_or_else(|_| "127.0.0.1:8891".into());
+        let app_bind_addr = match std::env::var("SUPERBIRD_APP_ADDR") {
+            Ok(v) if v.is_empty() => None,
+            Ok(v) => Some(v),
+            Err(_) => Some("127.0.0.1:8892".into()),
+        };
+        let default_app_base = match &app_bind_addr {
+            Some(addr) => format!("http://{addr}"),
+            None => format!("http://localhost:{}", bind_addr.rsplit(':').next().unwrap_or("8891")),
+        };
+        let dev_apps_dir = match std::env::var("SUPERBIRD_DEV_APPS_DIR") {
+            Ok(v) if v.is_empty() => None,
+            Ok(v) => Some(PathBuf::from(v)),
+            Err(_) => Some(PathBuf::from("./packages/apps")).filter(|p| p.is_dir()),
+        };
+        Self {
+            apps_dir: std::env::var("SUPERBIRD_APPS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("./data/apps")),
+            dev_apps_dir,
+            install_token: std::env::var("SUPERBIRD_INSTALL_TOKEN").ok().filter(|t| !t.is_empty()),
+            max_bundle_bytes: std::env::var("SUPERBIRD_MAX_BUNDLE_MB")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(32)
+                * 1024
+                * 1024,
+            app_base_url: std::env::var("SUPERBIRD_APP_BASE_URL").unwrap_or(default_app_base),
+            bind_addr,
+            app_bind_addr,
+        }
+    }
+}
+
+pub struct ActiveWidget {
+    pub app_id: Uuid,
+    pub widget_id: String,
+    pub size: WidgetSize,
+    pub state: serde_json::Value,
+}
+
+pub struct DaemonState {
+    pub lifecycle: AppLifecycleManager,
+    pub brightness_pct: u8,
+    pub ram_used_mb: u32,
+    pub ram_total_mb: u32,
+    pub last_psi: Option<MemoryPressure>,
+    pub media: MediaState,
+    pub widgets: HashMap<String, ActiveWidget>,
+}
+
+/// Cheaply clonable handle shared by every HTTP/WebSocket handler.
+#[derive(Clone)]
+pub struct AppState {
+    pub inner: Arc<Mutex<DaemonState>>,
+    pub events: broadcast::Sender<DaemonEvent>,
+    pub installer: Arc<AppInstaller>,
+    /// Serializes installs/uninstalls so concurrent pushes cannot race on the same app dir.
+    pub install_lock: Arc<Mutex<()>>,
+    pub config: Arc<Config>,
+    pub media_bridge: Arc<MediaBridge>,
+    pub display: Arc<DisplayController>,
+    pub ota: Arc<OtaManager>,
+    pub cast: Arc<CastManager>,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        let (events, _) = broadcast::channel::<DaemonEvent>(256);
+        let mut widgets = HashMap::new();
+        widgets.insert(
+            "w-home".to_string(),
+            ActiveWidget {
+                app_id: Uuid::parse_str(HOME_ASSISTANT_APP_ID).unwrap_or_else(|_| Uuid::nil()),
+                widget_id: "room-lights".into(),
+                size: WidgetSize::Medium3x1,
+                state: default_widget_state(),
+            },
+        );
+        let mem = read_proc_meminfo();
+        let initial_brightness = 90;
+        let inner = Arc::new(Mutex::new(DaemonState {
+            lifecycle: AppLifecycleManager::new(),
+            brightness_pct: initial_brightness,
+            ram_used_mb: mem.map(|m| m.used_mb).unwrap_or(118),
+            ram_total_mb: mem.map(|m| m.total_mb).unwrap_or(512),
+            last_psi: read_proc_psi(),
+            media: MediaState {
+                track_title: "Midnight Horizon".into(),
+                artist: "Tycho".into(),
+                album: "Epoch".into(),
+                artwork_path: None,
+                is_playing: true,
+                position_ms: 94_000,
+                duration_ms: 248_000,
+                volume_pct: 68,
+            },
+            widgets,
+        }));
+        let spotify_cfg = SpotifyConfig::from_env(&config.app_base_url);
+        let media_bridge = MediaBridge::start(spotify_cfg, inner.clone(), events.clone());
+        let display = DisplayController::discover_default(initial_brightness);
+        let ota = OtaManager::discover_default();
+        let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
+        Self {
+            inner,
+            events,
+            installer: Arc::new(AppInstaller::new(config.apps_dir.clone())),
+            install_lock: Arc::new(Mutex::new(())),
+            config: Arc::new(config),
+            media_bridge,
+            display,
+            ota,
+            cast,
+        }
+    }
+
+    /// Starts the Linux hardware drivers (evdev input FSM, backlight auto-dim/sleep watchdog,
+    /// and 1 Hz PSI memory watchdog). Safe to call on macOS host dev builds.
+    pub fn start_hardware_services(&self) {
+        // 1. Display inactivity auto-dim & auto-sleep watchdog
+        {
+            let state = self.clone();
+            self.display.spawn_idle_watchdog(move |_power, pct| {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let status = {
+                        let mut st = state.inner.lock().await;
+                        st.brightness_pct = pct;
+                        status_of(&st, state.media_bridge.avrcp.is_connected())
+                    };
+                    state.emit(DaemonEvent::SystemStatus(status));
+                });
+            });
+        }
+
+        // 2. Raw evdev hardware button & rotary dial listener
+        {
+            let state = self.clone();
+            spawn_evdev_listener(move |ev| {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    // Any hardware input wakes the screen; if it was asleep, consume that tap.
+                    let was_asleep = matches!(
+                        state.display.status().await.state,
+                        crate::hardware::display::DisplayPowerState::Asleep
+                    );
+                    if state.display.wake().await {
+                        let pct = state.display.status().await.current_brightness_pct;
+                        let status = {
+                            let mut st = state.inner.lock().await;
+                            st.brightness_pct = pct;
+                            status_of(&st, state.media_bridge.avrcp.is_connected())
+                        };
+                        state.emit(DaemonEvent::SystemStatus(status));
+                        if was_asleep {
+                            return;
+                        }
+                    }
+
+                    match ev {
+                        InputEvent::Button {
+                            button: HardwareButton::Top5,
+                            kind: PressKind::Long,
+                        } => {
+                            state.display.sleep().await;
+                            let status = {
+                                let mut st = state.inner.lock().await;
+                                st.brightness_pct = 0;
+                                status_of(&st, state.media_bridge.avrcp.is_connected())
+                            };
+                            state.emit(DaemonEvent::SystemStatus(status));
+                        }
+                        InputEvent::Button {
+                            button: HardwareButton::Back,
+                            kind: PressKind::Short,
+                        } => {
+                            // If a WebView app is currently foregrounded, Back hides its surface,
+                            // returns focus to superbird-shell, and freezes app-runtime.slice.
+                            let froze = {
+                                let mut st = state.inner.lock().await;
+                                if st.lifecycle.active_app().is_some() && !st.lifecycle.is_frozen() {
+                                    let _ = st.lifecycle.freeze_active().await;
+                                    let status = status_of(&st, state.media_bridge.avrcp.is_connected());
+                                    drop(st);
+                                    state.emit(DaemonEvent::SystemStatus(status));
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !froze {
+                                state.emit(DaemonEvent::Input(ev));
+                            }
+                        }
+                        InputEvent::EmergencyHome => {
+                            warn!("Emergency Home chord triggered; evicting active app");
+                            let status = {
+                                let mut st = state.inner.lock().await;
+                                let _ = st.lifecycle.evict_active().await;
+                                status_of(&st, state.media_bridge.avrcp.is_connected())
+                            };
+                            state.emit(DaemonEvent::SystemStatus(status));
+                            state.emit(DaemonEvent::Input(InputEvent::EmergencyHome));
+                            state.emit(DaemonEvent::Toast {
+                                message: "Emergency Home".into(),
+                            });
+                        }
+                        other => {
+                            state.emit(DaemonEvent::Input(other));
+                        }
+                    }
+                });
+            });
+        }
+
+        // 3. 1 Hz PSI (/proc/pressure/memory) + /proc/meminfo OOM watchdog
+        {
+            let state = self.clone();
+            let cfg = WatchdogConfig::from_env();
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(cfg.poll_interval);
+                loop {
+                    ticker.tick().await;
+                    let mem = read_proc_meminfo();
+                    let psi = read_proc_psi();
+                    if mem.is_none() && psi.is_none() {
+                        continue;
+                    }
+
+                    let action = cfg.evaluate(mem, psi);
+                    let mut st = state.inner.lock().await;
+                    if let Some(m) = mem {
+                        st.ram_used_mb = m.used_mb;
+                        st.ram_total_mb = m.total_mb;
+                    }
+                    st.last_psi = psi;
+
+                    let mut evicted_msg: Option<&'static str> = None;
+                    match action {
+                        WatchdogAction::EvictFrozenApp if st.lifecycle.is_frozen() => {
+                            warn!(?mem, ?psi, "Memory watchdog evicting frozen app-runtime.slice");
+                            let _ = st.lifecycle.evict_active().await;
+                            evicted_msg = Some("Freed RAM: evicted background app");
+                        }
+                        WatchdogAction::EvictAnyApp if st.lifecycle.active_app().is_some() => {
+                            warn!(?mem, ?psi, "Critical memory pressure: evicting active app");
+                            let _ = st.lifecycle.evict_active().await;
+                            evicted_msg = Some("Low memory: closed active app");
+                        }
+                        _ => {}
+                    }
+
+                    if let Some(msg) = evicted_msg {
+                        let status = status_of(&st, state.media_bridge.avrcp.is_connected());
+                        drop(st);
+                        state.emit(DaemonEvent::SystemStatus(status));
+                        state.emit(DaemonEvent::Toast {
+                            message: msg.into(),
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn emit(&self, ev: DaemonEvent) {
+        // `Err` only means there are no subscribers right now.
+        let _ = self.events.send(ev);
+    }
+
+    /// Installed apps (from `apps_dir`) plus dev apps from `packages/apps/*` that are not installed.
+    /// Each entry carries the directory the app's files are served from.
+    pub fn discover_apps(&self) -> Vec<(PathBuf, AppManifest)> {
+        let mut found: Vec<(PathBuf, AppManifest)> = Vec::new();
+        if let Ok(installed) = self.installer.list_installed() {
+            for m in installed {
+                found.push((self.installer.app_dir(m.id), m));
+            }
+        }
+        if let Some(dev_dir) = &self.config.dev_apps_dir {
+            if let Ok(entries) = fs::read_dir(dev_dir) {
+                for entry in entries.flatten() {
+                    let dir = entry.path();
+                    let Ok(raw) = fs::read_to_string(dir.join("manifest.json")) else {
+                        continue;
+                    };
+                    if let Ok(manifest) = serde_json::from_str::<AppManifest>(&raw) {
+                        if found.iter().all(|(_, m)| m.id != manifest.id) {
+                            found.push((dir, manifest));
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    pub fn find_app(&self, app_id: Uuid) -> Option<(PathBuf, AppManifest)> {
+        self.discover_apps().into_iter().find(|(_, m)| m.id == app_id)
+    }
+
+    pub fn apps(&self) -> Vec<AppManifest> {
+        self.discover_apps().into_iter().map(|(_, m)| m).collect()
+    }
+
+    pub async fn system_status(&self) -> SystemStatus {
+        let st = self.inner.lock().await;
+        status_of(&st, self.media_bridge.avrcp.is_connected())
+    }
+
+    /// Initial burst sent to every freshly connected shell session.
+    pub async fn snapshot_events(&self) -> Vec<DaemonEvent> {
+        let apps = self.apps();
+        let bt = self.media_bridge.avrcp.is_connected();
+        let mut st = self.inner.lock().await;
+        let mut events = vec![
+            DaemonEvent::AppsChanged { apps },
+            DaemonEvent::MediaUpdated(st.media.clone()),
+            DaemonEvent::SystemStatus(status_of(&st, bt)),
+        ];
+        let ids: Vec<String> = st.widgets.keys().cloned().collect();
+        for id in ids {
+            if let Some(snap) = self.render_locked(&mut st, &id) {
+                events.push(DaemonEvent::WidgetUpdated(snap));
+            }
+        }
+        events
+    }
+
+    /// Renders a widget instance in a fresh 2 MiB QuickJS isolate. Never fails: render errors
+    /// produce a native error tree so the shell can show what went wrong.
+    fn render_locked(&self, st: &mut DaemonState, instance_id: &str) -> Option<WidgetSnapshot> {
+        let active = st.widgets.get(instance_id)?;
+        let tree = match self.render_tree(active) {
+            Ok(tree) => tree,
+            Err(err) => {
+                warn!(%instance_id, err = %format!("{err:#}"), "QuickJS widget render failed");
+                error_tree(&active.widget_id, &format!("{err:#}"))
+            }
+        };
+        Some(WidgetSnapshot {
+            instance_id: instance_id.to_string(),
+            app_id: active.app_id,
+            widget_id: active.widget_id.clone(),
+            size: active.size,
+            tree,
+        })
+    }
+
+    fn render_tree(&self, active: &ActiveWidget) -> anyhow::Result<WidgetNode> {
+        let (dir, manifest) = self
+            .find_app(active.app_id)
+            .ok_or_else(|| anyhow::anyhow!("app {} is not installed", active.app_id))?;
+        let decl = manifest
+            .widgets
+            .iter()
+            .find(|w| w.id == active.widget_id)
+            .ok_or_else(|| anyhow::anyhow!("{} has no widget `{}`", manifest.name, active.widget_id))?;
+        if !decl.sizes.contains(&active.size) {
+            anyhow::bail!("size {:?} not supported by `{}`", active.size, decl.id);
+        }
+        let rel = safe_relative(&decl.entry)
+            .ok_or_else(|| anyhow::anyhow!("unsafe widget entry path `{}`", decl.entry))?;
+        let script = fs::read_to_string(dir.join(rel))?;
+        let state_json = serde_json::to_string(&active.state)?;
+        WidgetSandbox::new()?.render(&script, &state_json, active.size)
+    }
+
+    /// Re-renders every live instance of `app_id` (used after a hot install). Returns the count.
+    pub async fn refresh_app_widgets(&self, app_id: Uuid) -> usize {
+        let mut st = self.inner.lock().await;
+        let ids: Vec<String> = st
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.app_id == app_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            if let Some(snap) = self.render_locked(&mut st, id) {
+                self.emit(DaemonEvent::WidgetUpdated(snap));
+            }
+        }
+        ids.len()
+    }
+
+    pub async fn handle_shell_command(&self, cmd: ShellCommand) {
+        debug!(?cmd, "ShellCommand");
+        let mut st = self.inner.lock().await;
+        let mut status_changed = false;
+        match cmd {
+            ShellCommand::LaunchApp { app_id } => {
+                let entry = self
+                    .find_app(app_id)
+                    .and_then(|(_, m)| m.app.map(|a| a.entry))
+                    .unwrap_or_else(|| "index.html".into());
+                let url = format!("{}/apps/{app_id}/{entry}", self.config.app_base_url);
+                if let Err(err) = st.lifecycle.launch_or_resume(app_id, &url).await {
+                    warn!(%app_id, %err, "launch failed");
+                }
+                status_changed = true;
+            }
+            ShellCommand::ReturnHome { freeze_active } => {
+                let _ = if freeze_active {
+                    st.lifecycle.freeze_active().await
+                } else {
+                    st.lifecycle.evict_active().await
+                };
+                status_changed = true;
+            }
+            ShellCommand::EvictActiveApp => {
+                let _ = st.lifecycle.evict_active().await;
+                status_changed = true;
+            }
+            ShellCommand::AddWidget { instance_id, app_id, widget_id, size } => {
+                let w = st.widgets.entry(instance_id.clone()).or_insert_with(|| ActiveWidget {
+                    app_id,
+                    widget_id: widget_id.clone(),
+                    size,
+                    state: default_widget_state(),
+                });
+                w.app_id = app_id;
+                w.widget_id = widget_id;
+                w.size = size;
+                if let Some(snap) = self.render_locked(&mut st, &instance_id) {
+                    self.emit(DaemonEvent::WidgetUpdated(snap));
+                }
+            }
+            ShellCommand::ResizeWidget { instance_id, size } => {
+                if let Some(w) = st.widgets.get_mut(&instance_id) {
+                    w.size = size;
+                }
+                if let Some(snap) = self.render_locked(&mut st, &instance_id) {
+                    self.emit(DaemonEvent::WidgetUpdated(snap));
+                }
+            }
+            ShellCommand::RemoveWidget { instance_id } => {
+                st.widgets.remove(&instance_id);
+            }
+            ShellCommand::WidgetAction { instance_id, action } => {
+                if let Some(w) = st.widgets.get_mut(&instance_id) {
+                    if action.contains("toggle") {
+                        let cur = w.state.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+                        w.state["on"] = json!(!cur);
+                    }
+                }
+                if let Some(snap) = self.render_locked(&mut st, &instance_id) {
+                    self.emit(DaemonEvent::WidgetUpdated(snap));
+                }
+            }
+            ShellCommand::SetBrightness { pct } => {
+                drop(st);
+                let applied = self.display.set_brightness(pct).await;
+                let status = {
+                    let mut st = self.inner.lock().await;
+                    st.brightness_pct = applied;
+                    status_of(&st, self.media_bridge.avrcp.is_connected())
+                };
+                self.emit(DaemonEvent::SystemStatus(status));
+                return;
+            }
+            ShellCommand::SetVolume { pct } => {
+                let pct = pct.min(100);
+                let playing = st.media.is_playing;
+                st.media.volume_pct = pct;
+                let media_snapshot = st.media.clone();
+                drop(st);
+                self.media_bridge.dispatch(MediaCommand::SetVolume(pct), playing).await;
+                self.emit(DaemonEvent::MediaUpdated(media_snapshot));
+                return;
+            }
+            ShellCommand::MediaTogglePlay => {
+                let was_playing = st.media.is_playing;
+                st.media.is_playing = !was_playing;
+                let media_snapshot = st.media.clone();
+                drop(st);
+                self.media_bridge.dispatch(MediaCommand::TogglePlay, was_playing).await;
+                self.emit(DaemonEvent::MediaUpdated(media_snapshot));
+                return;
+            }
+            ShellCommand::MediaNext => {
+                let playing = st.media.is_playing;
+                drop(st);
+                self.media_bridge.dispatch(MediaCommand::Next, playing).await;
+                return;
+            }
+            ShellCommand::MediaPrev => {
+                let playing = st.media.is_playing;
+                drop(st);
+                self.media_bridge.dispatch(MediaCommand::Previous, playing).await;
+                return;
+            }
+            ShellCommand::SleepDisplay => {
+                drop(st);
+                self.display.sleep().await;
+                let status = {
+                    let mut st = self.inner.lock().await;
+                    st.brightness_pct = 0;
+                    status_of(&st, self.media_bridge.avrcp.is_connected())
+                };
+                self.emit(DaemonEvent::SystemStatus(status));
+                return;
+            }
+            ShellCommand::WakeDisplay => {
+                drop(st);
+                self.display.wake().await;
+                let pct = self.display.status().await.current_brightness_pct;
+                let status = {
+                    let mut st = self.inner.lock().await;
+                    st.brightness_pct = pct;
+                    status_of(&st, self.media_bridge.avrcp.is_connected())
+                };
+                self.emit(DaemonEvent::SystemStatus(status));
+                return;
+            }
+        }
+        if status_changed {
+            self.emit(DaemonEvent::SystemStatus(status_of(
+                &st,
+                self.media_bridge.avrcp.is_connected(),
+            )));
+        }
+    }
+
+    /// Stops the active web app if it is `app_id` so the next launch picks up the new bundle.
+    pub async fn evict_if_active(&self, app_id: Uuid) -> bool {
+        let mut st = self.inner.lock().await;
+        if st.lifecycle.active_app() == Some(app_id) {
+            let _ = st.lifecycle.evict_active().await;
+            self.emit(DaemonEvent::SystemStatus(status_of(
+                &st,
+                self.media_bridge.avrcp.is_connected(),
+            )));
+            return true;
+        }
+        false
+    }
+}
+
+fn status_of(st: &DaemonState, bluetooth_connected: bool) -> SystemStatus {
+    SystemStatus {
+        brightness_pct: st.brightness_pct,
+        wifi_connected: true,
+        bluetooth_connected,
+        ram_used_mb: st.ram_used_mb,
+        ram_total_mb: st.ram_total_mb,
+        active_slot: "A".into(),
+        active_app_id: st.lifecycle.active_app(),
+        app_frozen: st.lifecycle.is_frozen(),
+    }
+}
+
+fn default_widget_state() -> serde_json::Value {
+    json!({ "room": "Living Room", "on": true, "brightness": 80 })
+}
+
+pub fn error_tree(widget_id: &str, message: &str) -> WidgetNode {
+    WidgetNode::Column {
+        gap: 4,
+        children: vec![
+            WidgetNode::Text {
+                value: format!("{} · WIDGET ERROR", widget_id.to_uppercase()),
+                style: WidgetTextStyle::Caption,
+                color: WidgetColor::Muted,
+            },
+            WidgetNode::Text {
+                value: message.chars().take(140).collect(),
+                style: WidgetTextStyle::Body,
+                color: WidgetColor::Rose,
+            },
+        ],
+    }
+}

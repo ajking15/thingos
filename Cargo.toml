@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/daemon",
+    "crates/widget-runtime",
+    "crates/shell",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.40", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1.0"
+uuid = { version = "1.11", features = ["v7", "serde"] }
+sha2 = "0.10"
+hex = "0.4"
+zip = "2.2"
+rquickjs = { version = "0.8", features = ["bindgen", "futures"] }
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.26"
+url = "2.5"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+slint = "1.9"
+slint-build = "1.9"
+superbird-protocol = { path = "crates/protocol" }
+superbird-widget-runtime = { path = "crates/widget-runtime" }

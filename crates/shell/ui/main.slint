@@ -1,0 +1,1135 @@
+export struct UiPrim {
+    // 0 = Text, 1 = Icon, 2 = Progress, 3 = Toggle, 4 = Button
+    kind: int,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    text: string,
+    // 0 = Primary, 1 = Muted, 2 = Accent, 3 = Amber, 4 = Emerald, 5 = Rose
+    color_id: int,
+    font_size: length,
+    font_weight: int,
+    is_mono: bool,
+    value: float,
+    active: bool,
+    action: string,
+}
+
+export struct UiWidget {
+    instance_id: string,
+    title: string,
+    col: int,
+    row: int,
+    cols: int,
+    rows: int,
+    size_label: string,
+    can_resize: bool,
+    is_quickjs: bool,
+    prims: [UiPrim],
+}
+
+export struct UiCatalogItem {
+    catalog_id: string,
+    app_name: string,
+    title: string,
+    size_label: string,
+    is_quickjs: bool,
+    fits: bool,
+}
+
+export struct UiMoveSlot {
+    col: int,
+    row: int,
+    cols: int,
+    rows: int,
+    is_current: bool,
+}
+
+global Theme {
+    pure public function resolve-color(id: int) -> color {
+        if (id == 1) { return #ffffff99; }
+        if (id == 2) { return #38bdf8; }
+        if (id == 3) { return #fbbf24; }
+        if (id == 4) { return #34d399; }
+        if (id == 5) { return #fb7185; }
+        return #ffffff;
+    }
+
+    pure public function toggle-tint(id: int) -> color {
+        if (id == 3) { return #f59e0b44; }
+        if (id == 4) { return #10b98144; }
+        if (id == 5) { return #f43f5e44; }
+        return #38bdf844;
+    }
+}
+
+// Pixel constants kept in sync with crates/shell/src/grid.rs.
+global Grid {
+    out property <length> origin-x: 24px;
+    out property <length> origin-y: 56px;
+    out property <length> cell-w: 112px;
+    out property <length> cell-h: 138px;
+    out property <length> gap-x: 16px;
+    out property <length> gap-y: 14px;
+    out property <length> card-pad: 16px;
+
+    pure public function cell-x(col: int) -> length {
+        origin-x + col * (cell-w + gap-x)
+    }
+
+    pure public function cell-y(row: int) -> length {
+        origin-y + row * (cell-h + gap-y)
+    }
+
+    pure public function span-w(cols: int) -> length {
+        cols * cell-w + max(cols - 1, 0) * gap-x
+    }
+
+    pure public function span-h(rows: int) -> length {
+        rows * cell-h + max(rows - 1, 0) * gap-y
+    }
+}
+
+component GlassCard inherits Rectangle {
+    in property <bool> focused: false;
+    in property <bool> edit_mode: false;
+    in property <bool> is_moving: false;
+
+    border-radius: 22px;
+    background: is_moving ? #1e293bee : focused ? #1d2638cc : #161b26aa;
+    border-width: is_moving ? 2.5px : focused ? 2.5px : edit_mode ? 1.5px : 1px;
+    border-color: is_moving ? #38bdf8 : focused ? #ffffffeb : edit_mode ? #38bdf888 : #ffffff33;
+
+    animate x { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate width { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate height { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 150ms; easing: ease-out; }
+    animate border-width { duration: 150ms; easing: ease-out; }
+}
+
+component WidgetTreeView inherits Rectangle {
+    in property <string> instance_id;
+    in property <[UiPrim]> prims;
+    in property <bool> interactive: true;
+    callback trigger_action(string, string);
+
+    background: transparent;
+    clip: true;
+
+    for prim in root.prims: Rectangle {
+        x: prim.x;
+        y: prim.y;
+        width: prim.w;
+        height: prim.h;
+        background: transparent;
+
+        // Text primitive
+        if prim.kind == 0: Text {
+            width: parent.width;
+            height: parent.height;
+            text: prim.text;
+            color: Theme.resolve-color(prim.color_id);
+            font-size: prim.font_size;
+            font-weight: prim.font_weight;
+            font-family: prim.is_mono ? "monospace" : "";
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // Icon primitive
+        if prim.kind == 1: Text {
+            width: parent.width;
+            height: parent.height;
+            text: prim.text;
+            color: Theme.resolve-color(prim.color_id);
+            font-size: 20px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        // Progress bar primitive
+        if prim.kind == 2: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.height / 2;
+            background: #ffffff22;
+            clip: true;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width * clamp(prim.value, 0.0, 1.0);
+                height: parent.height;
+                border-radius: parent.height / 2;
+                background: Theme.resolve-color(prim.color_id);
+                animate width { duration: 160ms; easing: ease-out; }
+            }
+        }
+
+        // Toggle primitive
+        if prim.kind == 3: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.height / 2;
+            background: prim.active ? Theme.toggle-tint(prim.color_id) : #ffffff18;
+            border-width: 1.5px;
+            border-color: prim.active ? Theme.resolve-color(prim.color_id) : #ffffff33;
+            animate background { duration: 140ms; easing: ease-out; }
+            animate border-color { duration: 140ms; easing: ease-out; }
+
+            // Sliding thumb
+            Rectangle {
+                x: prim.active ? parent.width - self.width - 4px : 4px;
+                y: 4px;
+                width: parent.height - 8px;
+                height: parent.height - 8px;
+                border-radius: self.height / 2;
+                background: prim.active ? Theme.resolve-color(prim.color_id) : #ffffffcc;
+                animate x { duration: 150ms; easing: ease-out; }
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: prim.text;
+                    color: #0a101d;
+                    font-size: 13px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.interactive: TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.trigger_action(root.instance_id, prim.action); }
+            }
+        }
+
+        // Button primitive
+        if prim.kind == 4: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 10px;
+            background: btn-ta.pressed ? #ffffff38 : #ffffff1e;
+            border-width: 1px;
+            border-color: #ffffff33;
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: prim.text;
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            btn-ta := TouchArea {
+                enabled: root.interactive;
+                mouse-cursor: pointer;
+                clicked => { root.trigger_action(root.instance_id, prim.action); }
+            }
+        }
+    }
+}
+
+export component SuperbirdShell inherits Window {
+    title: "ThingOS (800x480)";
+    width: 800px;
+    height: 480px;
+    background: #0a101d;
+
+    in-out property <int> focused_index: 0;
+    in-out property <int> picker_focus_index: 0;
+    in-out property <int> active_page: 0;
+    in-out property <bool> cc_open: false;
+    in-out property <bool> edit_mode: false;
+    in-out property <bool> picker_open: false;
+    in-out property <bool> standby_open: false;
+    in-out property <bool> hud_visible: false;
+    in-out property <string> hud_icon: "🔊";
+    in-out property <string> hud_label: "Volume";
+    in-out property <int> hud_pct: 68;
+    in-out property <string> standby_track: "Midnight Horizon";
+    in-out property <string> standby_artist: "Tycho";
+    in-out property <bool> standby_playing: true;
+    in-out property <string> moving_instance_id: "";
+    in-out property <string> clock_text: "10:42";
+    in-out property <int> brightness_pct: 90;
+    in-out property <string> ram_text: "118 / 512 MB · Slot A";
+    in-out property <string> toast_text: "";
+    in-out property <bool> daemon_connected: false;
+
+    in property <[UiWidget]> widgets: [];
+    in property <[UiCatalogItem]> catalog_items: [];
+    in property <[UiMoveSlot]> move_slots: [];
+
+    callback dial_spin(int);
+    callback dial_click();
+    callback back_pressed();
+    callback toggle_cc();
+    callback set_brightness(int);
+    callback adjust_volume(int);
+    callback set_page(int);
+    callback toggle_standby();
+    callback sleep_display();
+    callback toggle_edit_mode();
+    callback open_picker();
+    callback close_picker();
+    callback widget_clicked(string);
+    callback widget_action(string, string);
+    callback start_move_widget(string);
+    callback move_widget_to(int, int);
+    callback cancel_move();
+    callback resize_widget(string);
+    callback remove_widget(string);
+    callback add_catalog_widget(string);
+    callback launch_dock_app(int);
+
+    // Keyboard & hardware-dial simulation shortcuts
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+                root.dial_spin(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+                root.dial_spin(-1);
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                root.dial_click();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                root.back_pressed();
+                return accept;
+            }
+            if (event.text == "c" || event.text == "C") {
+                root.toggle_cc();
+                return accept;
+            }
+            if (event.text == "e" || event.text == "E") {
+                root.toggle_edit_mode();
+                return accept;
+            }
+            if ((event.text == "a" || event.text == "A") && root.edit_mode) {
+                root.open_picker();
+                return accept;
+            }
+            if (event.text == "1") { root.launch_dock_app(0); return accept; }
+            if (event.text == "2") { root.launch_dock_app(1); return accept; }
+            if (event.text == "3") { root.launch_dock_app(2); return accept; }
+            if (event.text == "4") { root.launch_dock_app(3); return accept; }
+            if (event.text == "5") { root.toggle_cc(); return accept; }
+            if (event.text == "s" || event.text == "S") { root.toggle_standby(); return accept; }
+            if (event.text == "[" || event.text == "]") {
+                root.set_page(root.active_page == 0 ? 1 : 0);
+                return accept;
+            }
+            if (event.text == "+" || event.text == "=") { root.adjust_volume(5); return accept; }
+            if (event.text == "-" || event.text == "_") { root.adjust_volume(-5); return accept; }
+            reject
+        }
+    }
+
+    // Top Status Bar & Edit Mode / Control Center Controls
+    Rectangle {
+        x: 24px;
+        y: 12px;
+        width: 752px;
+        height: 32px;
+
+        Text {
+            x: 0px;
+            width: 390px;
+            height: 32px;
+            text: root.edit_mode
+                ? (root.moving_instance_id != "" ? "Move Widget · Tap a highlighted slot or spin dial" : "Edit Mode · Move, resize, remove, or add widgets")
+                : ("ThingOS · " + root.ram_text + (root.daemon_connected ? " · ●" : ""));
+            color: root.edit_mode ? #38bdf8 : #ffffffbb;
+            font-size: 12px;
+            font-weight: root.edit_mode ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // + Add Widget button (visible in Edit Mode)
+        if root.edit_mode: Rectangle {
+            x: 424px;
+            y: 1px;
+            width: 96px;
+            height: 30px;
+            border-radius: 15px;
+            background: #0284c7dd;
+            border-width: 1px;
+            border-color: #7dd3fc;
+
+            Text {
+                text: "+ Add";
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open_picker(); }
+            }
+        }
+
+        // Edit / Done toggle pill
+        Rectangle {
+            x: 528px;
+            y: 1px;
+            width: 76px;
+            height: 30px;
+            border-radius: 15px;
+            background: root.edit_mode ? #10b981dd : #161b26cc;
+            border-width: 1px;
+            border-color: root.edit_mode ? #6ee7b7 : #ffffff33;
+
+            Text {
+                text: root.edit_mode ? "Done" : "Edit";
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle_edit_mode(); }
+            }
+        }
+
+        // Control Center pill
+        Rectangle {
+            x: 612px;
+            y: 1px;
+            width: 140px;
+            height: 30px;
+            border-radius: 15px;
+            background: #161b26cc;
+            border-width: 1px;
+            border-color: #ffffff33;
+
+            Text {
+                text: "☀ " + root.brightness_pct + "% · " + root.clock_text;
+                color: #ffffff;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle_cc(); }
+            }
+        }
+    }
+
+    // 6x2 Grid Guides (shown in Edit Mode)
+    if root.edit_mode: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 800px;
+        height: 480px;
+        background: transparent;
+
+        for cell_idx in 12: Rectangle {
+            x: Grid.cell-x(mod(cell_idx, 6));
+            y: Grid.cell-y(floor(cell_idx / 6));
+            width: Grid.cell-w;
+            height: Grid.cell-h;
+            border-radius: 18px;
+            background: #ffffff06;
+            border-width: 1px;
+            border-color: #ffffff1a;
+        }
+    }
+
+    // Dynamic Homescreen Widgets (Built-in + QuickJS rendered identically from WidgetNode trees)
+    for w[idx] in root.widgets: GlassCard {
+        x: Grid.cell-x(w.col);
+        y: Grid.cell-y(w.row) + (!root.edit_mode && !root.cc_open && !root.picker_open && root.focused_index == idx ? -2px : 0px);
+        width: Grid.span-w(w.cols);
+        height: Grid.span-h(w.rows);
+        focused: !root.cc_open && !root.picker_open && root.focused_index == idx;
+        edit_mode: root.edit_mode;
+        is_moving: root.moving_instance_id == w.instance_id;
+
+        // Card-level tap in Normal Mode (e.g., focus or trigger primary action)
+        if !root.edit_mode: TouchArea {
+            clicked => { root.widget_clicked(w.instance_id); }
+        }
+
+        // Dynamic WidgetNode content tree
+        WidgetTreeView {
+            x: Grid.card-pad;
+            y: Grid.card-pad;
+            width: parent.width - 2 * Grid.card-pad;
+            height: parent.height - 2 * Grid.card-pad;
+            instance_id: w.instance_id;
+            prims: w.prims;
+            interactive: !root.edit_mode;
+            trigger_action(inst, act) => { root.widget_action(inst, act); }
+        }
+
+        // Edit Mode overlay controls per widget
+        if root.edit_mode: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 22px;
+            background: root.moving_instance_id == w.instance_id ? #0ea5e922 : #0a101d44;
+
+            // Top-left QuickJS / Built-in badge
+            Rectangle {
+                x: 10px;
+                y: 8px;
+                width: w.is_quickjs ? 58px : 52px;
+                height: 20px;
+                border-radius: 10px;
+                background: w.is_quickjs ? #0284c7cc : #334155cc;
+
+                Text {
+                    text: w.is_quickjs ? "QuickJS" : "Built-in";
+                    color: #ffffff;
+                    font-size: 10px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Top-right Remove (✕) button
+            Rectangle {
+                x: parent.width - 34px;
+                y: 8px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: #e11d48dd;
+                border-width: 1px;
+                border-color: #fda4af;
+
+                Text {
+                    text: "✕";
+                    color: #ffffff;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.remove_widget(w.instance_id); }
+                }
+            }
+
+            // Bottom action bar: Move & Resize pills
+            HorizontalLayout {
+                x: 10px;
+                y: parent.height - 34px;
+                width: parent.width - 20px;
+                height: 26px;
+                spacing: 8px;
+                alignment: start;
+
+                // Move button
+                Rectangle {
+                    width: 66px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: root.moving_instance_id == w.instance_id ? #0284c7ee : #1e293bee;
+                    border-width: 1px;
+                    border-color: root.moving_instance_id == w.instance_id ? #7dd3fc : #ffffff44;
+
+                    Text {
+                        text: root.moving_instance_id == w.instance_id ? "Moving" : "✥ Move";
+                        color: #ffffff;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.moving_instance_id == w.instance_id) {
+                                root.cancel_move();
+                            } else {
+                                root.start_move_widget(w.instance_id);
+                            }
+                        }
+                    }
+                }
+
+                // Resize cycle pill
+                Rectangle {
+                    width: 68px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: w.can_resize ? #1e293bee : #1e293b66;
+                    border-width: 1px;
+                    border-color: w.can_resize ? #ffffff44 : #ffffff1a;
+
+                    Text {
+                        text: w.can_resize ? (w.size_label + " ⤢") : w.size_label;
+                        color: w.can_resize ? #ffffff : #ffffff66;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        enabled: w.can_resize;
+                        mouse-cursor: pointer;
+                        clicked => { root.resize_widget(w.instance_id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Move Destination Slot Overlays (shown while moving a widget)
+    if root.edit_mode && root.moving_instance_id != "": Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 800px;
+        height: 480px;
+        background: transparent;
+
+        for slot in root.move_slots: Rectangle {
+            x: Grid.cell-x(slot.col);
+            y: Grid.cell-y(slot.row);
+            width: Grid.span-w(slot.cols);
+            height: Grid.span-h(slot.rows);
+            border-radius: 22px;
+            background: slot.is_current ? #38bdf81a : #0ea5e938;
+            border-width: 2px;
+            border-color: slot.is_current ? #7dd3fc : #38bdf8;
+
+            if !slot.is_current: Rectangle {
+                x: (parent.width - 96px) / 2;
+                y: (parent.height - 28px) / 2;
+                width: 96px;
+                height: 28px;
+                border-radius: 14px;
+                background: #0284c7ee;
+                border-width: 1px;
+                border-color: #bae6fd;
+
+                Text {
+                    text: "Place Here";
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (slot.is_current) {
+                        root.cancel_move();
+                    } else {
+                        root.move_widget_to(slot.col, slot.row);
+                    }
+                }
+            }
+        }
+    }
+
+    // Multi-Page Indicator Dots (Page 1 / Page 2)
+    HorizontalLayout {
+        x: 374px;
+        y: 372px;
+        width: 52px;
+        height: 12px;
+        spacing: 10px;
+        alignment: center;
+
+        for p_idx in 2: Rectangle {
+            width: root.active_page == p_idx ? 22px : 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.active_page == p_idx ? #38bdf8 : #ffffff44;
+            animate width { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+            animate background { duration: 150ms; easing: ease-out; }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.set_page(p_idx); }
+            }
+        }
+    }
+
+    // 5-App Floating Glass Dock (smoothly tucks in Edit Mode & lifts focused icon)
+    Rectangle {
+        x: 200px;
+        y: root.edit_mode ? 402px : 392px;
+        width: 400px;
+        height: 70px;
+        border-radius: 24px;
+        background: #161b26cc;
+        border-width: 1px;
+        border-color: #ffffff33;
+        opacity: root.edit_mode ? 0.38 : 1.0;
+        animate y { duration: 200ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate opacity { duration: 180ms; easing: ease-out; }
+
+        HorizontalLayout {
+            padding: 10px;
+            spacing: 14px;
+            alignment: center;
+
+            for app_label[idx] in ["Spotify", "Home", "Weather", "Cal", "Settings"]: Rectangle {
+                property <bool> is_focused: !root.edit_mode && !root.cc_open && !root.picker_open && root.focused_index == (root.widgets.length + idx);
+                y: is_focused ? 5px : 10px;
+                width: 62px;
+                height: 50px;
+                border-radius: 14px;
+                background: idx == 0 ? #1db954 : idx == 1 ? #f59e0b : idx == 2 ? #0ea5e9 : idx == 3 ? #e2e8f0 : #475569;
+                border-width: is_focused ? 2.5px : 0px;
+                border-color: #ffffff;
+                animate y { duration: 140ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                animate border-width { duration: 120ms; easing: ease-out; }
+
+                Text {
+                    text: app_label;
+                    color: idx == 3 ? #0f172a : #ffffff;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    enabled: !root.edit_mode;
+                    mouse-cursor: pointer;
+                    clicked => { root.launch_dock_app(idx); }
+                }
+            }
+        }
+    }
+
+    // Animated Toast notification pill (slides up & fades smoothly)
+    Rectangle {
+        x: 230px;
+        y: root.toast_text != "" ? 354px : 382px;
+        width: 340px;
+        height: 28px;
+        border-radius: 14px;
+        background: #0f172aee;
+        border-width: 1px;
+        border-color: #38bdf888;
+        opacity: root.toast_text != "" ? 1.0 : 0.0;
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate opacity { duration: 160ms; easing: ease-out; }
+
+        Text {
+            text: root.toast_text;
+            color: #e0f2fe;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Add Widget Picker Slide-Over Drawer (animated open/close + rotary dial focus)
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 800px;
+        height: 480px;
+        background: #02061799;
+        opacity: root.picker_open ? 1.0 : 0.0;
+        animate opacity { duration: 180ms; easing: ease-out; }
+
+        if root.picker_open: TouchArea {
+            clicked => { root.close_picker(); }
+        }
+
+        Rectangle {
+            x: root.picker_open ? 416px : 824px;
+            y: 14px;
+            width: 370px;
+            height: 452px;
+            border-radius: 24px;
+            background: #121621f5;
+            border-width: 1px;
+            border-color: #ffffff33;
+            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+            // Block backdrop click-through inside drawer
+            if root.picker_open: TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    alignment: space-between;
+
+                    Text {
+                        text: "ADD WIDGET · DIAL + CLICK";
+                        color: #ffffffcc;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 64px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: #ffffff22;
+
+                        Text {
+                            text: "Close";
+                            color: #ffffff;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        if root.picker_open: TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close_picker(); }
+                        }
+                    }
+                }
+
+                Flickable {
+                    content-height: root.catalog_items.length * 68px;
+
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        for item[idx] in root.catalog_items: Rectangle {
+                            property <bool> is_dial_selected: root.picker_open && root.picker_focus_index == idx;
+                            height: 60px;
+                            border-radius: 16px;
+                            background: is_dial_selected ? #26354dee : #1e293bcc;
+                            border-width: is_dial_selected ? 2px : 1px;
+                            border-color: is_dial_selected ? #ffffffeb : item.is_quickjs ? #38bdf855 : #ffffff22;
+                            animate background { duration: 120ms; easing: ease-out; }
+                            animate border-color { duration: 120ms; easing: ease-out; }
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: item.title;
+                                        color: #ffffff;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: item.app_name + " · " + item.size_label + (item.is_quickjs ? " · QuickJS" : "");
+                                        color: item.is_quickjs ? #7dd3fc : #ffffff88;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Rectangle {
+                                    y: 15px;
+                                    width: item.fits ? 64px : 74px;
+                                    height: 30px;
+                                    border-radius: 15px;
+                                    background: item.fits ? #0284c7ee : #33415588;
+                                    border-width: 1px;
+                                    border-color: item.fits ? #7dd3fc : #ffffff22;
+
+                                    Text {
+                                        text: item.fits ? "+ Add" : "Full";
+                                        color: item.fits ? #ffffff : #ffffff66;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if root.picker_open: TouchArea {
+                                        enabled: item.fits;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.add_catalog_widget(item.catalog_id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Top-Right Control Center Slide-Over Drawer (animated open/close + dial brightness scrub)
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 800px;
+        height: 480px;
+        background: #02061780;
+        opacity: root.cc_open ? 1.0 : 0.0;
+        animate opacity { duration: 180ms; easing: ease-out; }
+
+        if root.cc_open: TouchArea {
+            clicked => { root.toggle_cc(); }
+        }
+
+        Rectangle {
+            x: root.cc_open ? 486px : 824px;
+            y: 14px;
+            width: 300px;
+            height: 452px;
+            border-radius: 24px;
+            background: #121621f2;
+            border-width: 1px;
+            border-color: #ffffff33;
+            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+            if root.cc_open: TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: "CONTROL CENTER"; color: #ffffff99; font-size: 12px; font-weight: 600; }
+
+                // Brightness Scrub Card (spin rotary dial to scrub smoothly)
+                Rectangle {
+                    height: 76px;
+                    border-radius: 16px;
+                    background: #1e293bcc;
+                    border-width: 1px;
+                    border-color: #38bdf866;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: "☀ Brightness (Spin Dial)"; color: #ffffffcc; font-size: 12px; font-weight: 600; }
+                            Text { text: root.brightness_pct + "%"; color: #38bdf8; font-size: 13px; font-weight: 700; }
+                        }
+
+                        Rectangle {
+                            height: 12px;
+                            border-radius: 6px;
+                            background: #ffffff22;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * clamp(root.brightness_pct / 100.0, 0.0, 1.0);
+                                height: parent.height;
+                                border-radius: 6px;
+                                background: #38bdf8;
+                                animate width { duration: 110ms; easing: ease-out; }
+                            }
+                        }
+                    }
+                }
+
+                Text { text: "Memory: " + root.ram_text; color: #34d399; font-size: 13px; }
+                Text {
+                    text: root.daemon_connected ? "Daemon: Connected" : "Daemon: Standalone Preview";
+                    color: root.daemon_connected ? #38bdf8 : #fbbf24;
+                    font-size: 12px;
+                }
+                Rectangle {
+                    height: 36px;
+                    border-radius: 12px;
+                    background: #0284c7cc;
+                    Text { text: root.edit_mode ? "Exit Edit Mode" : "Edit Homescreen"; color: #ffffff; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                    if root.cc_open: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle_cc();
+                            root.toggle_edit_mode();
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 36px;
+                    border-radius: 12px;
+                    background: #7c2d12cc;
+                    Text { text: "StandBy Night Clock (Key S)"; color: #fed7aa; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                    if root.cc_open: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle_cc();
+                            root.toggle_standby();
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 36px;
+                    border-radius: 12px;
+                    background: #334155cc;
+                    Text { text: "Sleep Display (Hold Btn 5)"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    if root.cc_open: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle_cc();
+                            root.sleep_display();
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 36px;
+                    border-radius: 12px;
+                    background: #ffffff22;
+                    Text { text: "Close (Dial Click / Back)"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    if root.cc_open: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle_cc(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating tvOS-style Volume / Brightness HUD Pill (slides down from top center)
+    Rectangle {
+        x: 265px;
+        y: root.hud_visible ? 14px : -56px;
+        width: 270px;
+        height: 44px;
+        border-radius: 22px;
+        background: #0f172af2;
+        border-width: 1px;
+        border-color: #38bdf899;
+        opacity: root.hud_visible ? 1.0 : 0.0;
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate opacity { duration: 150ms; easing: ease-out; }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            alignment: center;
+
+            Text {
+                text: root.hud_icon + " " + root.hud_label;
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                y: 17px;
+                width: 108px;
+                height: 10px;
+                border-radius: 5px;
+                background: #ffffff22;
+                clip: true;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * clamp(root.hud_pct / 100.0, 0.0, 1.0);
+                    height: parent.height;
+                    border-radius: 5px;
+                    background: #38bdf8;
+                    animate width { duration: 90ms; easing: ease-out; }
+                }
+            }
+
+            Text {
+                text: root.hud_pct + "%";
+                color: #7dd3fc;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Ambient / StandBy Night Clock Overlay (OLED-friendly amber/red minimal clock + Now Playing)
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 800px;
+        height: 480px;
+        background: #030407;
+        opacity: root.standby_open ? 1.0 : 0.0;
+        animate opacity { duration: 280ms; easing: ease-out; }
+
+        if root.standby_open: TouchArea {
+            clicked => { root.toggle_standby(); }
+        }
+
+        if root.standby_open: VerticalLayout {
+            padding: 36px;
+            alignment: space-between;
+
+            Text {
+                text: "STANDBY · THINGOS";
+                color: #ef444466;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: root.clock_text;
+                color: #f97316;
+                font-size: 132px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                height: 44px;
+                border-radius: 22px;
+                background: #1c191788;
+                border-width: 1px;
+                border-color: #f9731644;
+
+                Text {
+                    text: (root.standby_playing ? "▶ " : "❚❚ ") + root.standby_track + " · " + root.standby_artist;
+                    color: #fdba74;
+                    font-size: 14px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

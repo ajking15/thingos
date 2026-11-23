@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=800, height=480, initial-scale=1" />
+  <title>Settings — ThingOS</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 800px; height: 480px; overflow: hidden;
+      background: #0a101d; color: #f8fafc; font-family: var(--sb-font-sans, system-ui, sans-serif);
+      display: grid; grid-template-columns: 220px 1fr; height: 480px;
+    }
+    aside {
+      background: #101727; border-right: 1px solid rgba(255,255,255,0.12);
+      padding: 20px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .tab {
+      padding: 12px 14px; border-radius: 14px; background: transparent; border: 1px solid transparent;
+      color: #cbd5e1; text-align: left; font-size: 14px; font-weight: 500; cursor: pointer;
+    }
+    .tab.active { background: rgba(56,189,248,0.18); border-color: #38bdf8; color: #fff; }
+    main { padding: 24px 28px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; }
+    .card {
+      background: rgba(22,27,38,0.8); border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    h2 { font-size: 20px; font-weight: 600; }
+    label { font-size: 12px; color: #94a3b8; display: flex; flex-direction: column; gap: 6px; }
+    input[type="text"], input[type="password"], input[type="url"] {
+      background: #0f172a; border: 1px solid rgba(255,255,255,0.18); color: #fff;
+      border-radius: 10px; padding: 10px 12px; font-size: 14px;
+    }
+    .btn {
+      align-self: flex-start; padding: 10px 16px; border-radius: 12px; border: none;
+      background: #38bdf8; color: #082f49; font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .btn.secondary { background: rgba(255,255,255,0.12); color: #f8fafc; }
+    .swatches { display: flex; gap: 12px; }
+    .swatch { width: 56px; height: 38px; border-radius: 10px; border: 2px solid transparent; cursor: pointer; }
+    .swatch.selected { border-color: #fff; }
+    .status { font-size: 13px; color: #34d399; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div style="font-size:12px;color:#94a3b8;padding:4px 12px 10px;font-weight:600;">SETTINGS</div>
+    <button class="tab active" data-tab="bluetooth">Bluetooth Pairing</button>
+    <button class="tab" data-tab="wifi">Wi-Fi USB Dongle</button>
+    <button class="tab" data-tab="wallpaper">Wallpaper</button>
+    <button class="tab" data-tab="ota">A/B OTA Update</button>
+    <button class="tab" id="homeBtn" style="margin-top:auto;background:rgba(255,255,255,0.08);">← Home</button>
+  </aside>
+  <main id="panel"></main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

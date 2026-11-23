@@ -1,0 +1,22 @@
+{
+  "id": "019a4f12-8b3c-7000-8000-000000000005",
+  "name": "YouTube & Cast",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "Play YouTube videos and cast streams or local clips to ThingOS",
+  "app": {
+    "entry": "app/index.html",
+    "runtime": "web"
+  },
+  "widgets": [
+    {
+      "id": "now-casting",
+      "title": "Now Casting",
+      "entry": "widgets/now-casting.mjs",
+      "sizes": ["2x1", "3x1", "4x1"],
+      "refresh_seconds": 15
+    }
+  ],
+  "permissions": ["kv", "net.lan", "media.control"],
+  "config": []
+}

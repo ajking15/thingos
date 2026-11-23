@@ -1,0 +1,31 @@
+#!/bin/sh
+# Instant Wayland surface focus switcher called by superbirdd before freezing
+# or after thawing app-runtime.slice.
+#
+# Usage: superbird-surface-ctl <show-shell|show-webview>
+
+set -eu
+
+VERB="${1:-}"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/superbird}"
+STATE_FILE="${RUNTIME_DIR}/active-surface"
+
+mkdir -p "$RUNTIME_DIR"
+
+case "$VERB" in
+    show-shell)
+        printf 'shell\n' > "$STATE_FILE"
+        # Hide/lower the active webview surface before cgroup.freeze=1 is written.
+        systemctl kill -s SIGUSR1 superbird-active-app.service 2>/dev/null || true
+        systemctl kill -s SIGUSR2 superbird-shell.service 2>/dev/null || true
+        ;;
+    show-webview)
+        printf 'webview\n' > "$STATE_FILE"
+        # Raise the thawed webview surface immediately.
+        systemctl kill -s SIGUSR2 superbird-active-app.service 2>/dev/null || true
+        ;;
+    *)
+        echo "usage: superbird-surface-ctl <show-shell|show-webview>" >&2
+        exit 2
+        ;;
+esac

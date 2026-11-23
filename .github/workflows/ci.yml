@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install Slint Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Run Bun SDK & CLI tests
+        run: bun test packages/sdk packages/cli
+
+      - name: Build all first-party .ctapp bundles
+        run: bun run build:apps

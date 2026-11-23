@@ -1,0 +1,32 @@
+{
+  "id": "019a4f12-8b3c-7000-8000-000000000001",
+  "name": "Home Assistant",
+  "version": "0.2.0",
+  "icon": "assets/icon.png",
+  "description": "Living room lighting and climate controls for ThingOS",
+  "app": {
+    "entry": "app/index.html",
+    "runtime": "web"
+  },
+  "widgets": [
+    {
+      "id": "room-lights",
+      "title": "Room Lights",
+      "entry": "widgets/lights.mjs",
+      "sizes": ["2x1", "3x1", "3x2"],
+      "refresh_seconds": 30
+    },
+    {
+      "id": "climate",
+      "title": "Climate Control",
+      "entry": "widgets/climate.mjs",
+      "sizes": ["2x1", "3x1", "3x2"],
+      "refresh_seconds": 60
+    }
+  ],
+  "permissions": ["net.lan", "kv"],
+  "config": [
+    { "key": "ha_url", "label": "Home Assistant URL", "type": "url", "required": true },
+    { "key": "token", "label": "Long-Lived Access Token", "type": "secret", "required": true }
+  ]
+}

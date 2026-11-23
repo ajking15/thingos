@@ -1,0 +1,8 @@
+[Unit]
+Description=ThingOS On-Demand App Runtime Slice (Stock Spotify & 3rd-Party WebApps)
+
+[Slice]
+MemoryHigh=200M
+MemoryMax=240M
+ManagedOOMMemoryPressure=kill
+CPUWeight=100

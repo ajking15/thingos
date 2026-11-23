@@ -1,0 +1,26 @@
+header:
+  version: 18
+  includes:
+    - repo: yocto-superbird
+      file: kas/base.yml
+
+repos:
+  yocto-superbird:
+    url: https://github.com/JoeyEamigh/yocto-superbird.git
+    commit: main
+    layers:
+      meta-superbird:
+  meta-thingos:
+    path: /repo/image/meta-thingos
+
+machine: superbird
+distro: superbird
+target: thingos-prod-image
+
+local_conf_header:
+  thingos: |
+    SUPERBIRD_MONOREPO_DIR ?= "/repo"
+    SUPERBIRD_HOSTNAME = "thingos"
+    SUPERBIRD_MDNS_SERVICE_NAME = "ThingOS"
+    SUPERBIRD_USB_GADGET_NAME = "ThingOS"
+    SUPERBIRD_USB_GADGET_PRODUCT = "ThingOS"

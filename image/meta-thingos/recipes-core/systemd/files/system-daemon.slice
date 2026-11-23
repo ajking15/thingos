@@ -1,0 +1,7 @@
+[Unit]
+Description=ThingOS OOM-Protected System Daemon Slice
+
+[Slice]
+MemoryHigh=32M
+MemoryMax=40M
+CPUWeight=200

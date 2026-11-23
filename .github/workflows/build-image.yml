@@ -1,0 +1,105 @@
+name: Build ThingOS Image (Terbium)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Yocto image target"
+        required: true
+        default: "thingos-prod-image"
+        type: choice
+        options:
+          - thingos-prod-image
+          - thingos-dev-image
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-binaries-and-apps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Package all first-party .ctapp bundles
+        run: bun run build:apps
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Install cross-compilation toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu pkg-config
+
+      - name: Cross-compile superbirdd (aarch64)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: cargo build --release --target aarch64-unknown-linux-gnu -p superbird-daemon
+
+      - name: Upload aarch64 daemon + .ctapp bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: thingos-artifacts
+          path: |
+            target/aarch64-unknown-linux-gnu/release/superbirdd
+            dist/*.ctapp
+
+  build-yocto-image:
+    needs: build-binaries-and-apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space for Yocto build
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Download prebuilt daemon + .ctapp bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: thingos-artifacts
+          path: .
+
+      - name: Make prebuilt binaries executable
+        run: |
+          chmod +x target/aarch64-unknown-linux-gnu/release/superbirdd || true
+          ls -lh target/aarch64-unknown-linux-gnu/release/ dist/
+
+      - name: Prepare Yocto work directory
+        run: |
+          mkdir -p /tmp/yocto-work/build
+          chmod -R 0777 /tmp/yocto-work
+
+      - name: Build ThingOS Yocto image via kas (sstate.bridgething.com)
+        env:
+          TARGET: ${{ inputs.target || 'thingos-prod-image' }}
+        run: |
+          docker run --rm -u root \
+            -e USER_ID=1000 -e GROUP_ID=1000 \
+            -e KAS_WORK_DIR=/work \
+            -v "${{ github.workspace }}:/repo" \
+            -v /tmp/yocto-work:/work \
+            -w /work \
+            ghcr.io/siemens/kas/kas:4.7 \
+            kas build /repo/image/kas/thingos.yml --target "${TARGET}"
+
+      - name: Collect Terbium flashthing zip and deploy artifacts
+        run: |
+          mkdir -p deploy-out
+          cp -L /tmp/yocto-work/build/tmp/deploy/images/superbird/*flashthing*.zip deploy-out/ || true
+          cp -L /tmp/yocto-work/build/tmp/deploy/images/superbird/*.swu deploy-out/ || true
+          ls -lh deploy-out/
+
+      - name: Upload Terbium flash image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: thingos-terbium-image
+          path: deploy-out/*
+          retention-days: 14

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=800, height=480, initial-scale=1" />
+  <title>Calendar — ThingOS</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 800px; height: 480px; overflow: hidden;
+      background: radial-gradient(circle at top left, #1e293b, #0a101d 70%);
+      color: #f8fafc; font-family: var(--sb-font-sans, system-ui, sans-serif);
+      padding: 24px 28px; display: grid; grid-template-columns: 270px 1fr; gap: 24px;
+    }
+    .clock-panel {
+      background: rgba(22,27,38,0.72); border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 22px; padding: 24px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .time { font-size: 64px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+    .date { font-size: 16px; color: #94a3b8; margin-top: 8px; }
+    .pill {
+      padding: 8px 14px; border-radius: 999px; background: rgba(255,255,255,0.1);
+      border: 1px solid rgba(255,255,255,0.18); color: #fff; font-size: 13px; cursor: pointer;
+    }
+    .agenda { display: flex; flex-direction: column; gap: 12px; }
+    .agenda-head { display: flex; justify-content: space-between; align-items: center; }
+    .event {
+      background: rgba(22,27,38,0.72); border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 18px; padding: 16px 18px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .event.focused { border-color: #fff; background: rgba(56,189,248,0.18); }
+    .event-time { font-size: 13px; color: #38bdf8; font-weight: 600; }
+    .event-title { font-size: 17px; font-weight: 600; margin-top: 2px; }
+    .event-loc { font-size: 12px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <aside class="clock-panel">
+    <div>
+      <div class="time" id="clock">10:42</div>
+      <div class="date" id="date">Mon, Nov 23</div>
+    </div>
+    <button class="pill" id="homeBtn">← Home</button>
+  </aside>
+  <main class="agenda">
+    <div class="agenda-head">
+      <h2>Today's Agenda</h2>
+      <span style="font-size:12px;color:#94a3b8">Dial to scroll</span>
+    </div>
+    <div id="events" style="display:flex;flex-direction:column;gap:12px;"></div>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

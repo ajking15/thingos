@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=800, height=480, initial-scale=1" />
+  <title>YouTube &amp; Cast — ThingOS</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 800px; height: 480px; overflow: hidden; background: #000;
+      color: #f8fafc; font-family: var(--sb-font-sans, system-ui, sans-serif);
+      position: relative;
+    }
+    #stage, #ytFrame, #videoEl {
+      position: absolute; inset: 0; width: 800px; height: 480px; border: 0; background: #000;
+    }
+    .hidden { display: none !important; }
+    #idle {
+      position: absolute; inset: 0; padding: 26px 30px;
+      background: radial-gradient(circle at top right, rgba(239,68,68,0.22), #0a101d 68%);
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    header { display: flex; justify-content: space-between; align-items: center; }
+    .pill {
+      padding: 8px 14px; border-radius: 999px; background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.2); color: #fff; font-size: 13px; cursor: pointer;
+    }
+    .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .card {
+      background: rgba(22,27,38,0.82); border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 20px; padding: 18px; cursor: pointer; display: flex; flex-direction: column; gap: 6px;
+    }
+    .card.focused { border-color: #fff; background: rgba(239,68,68,0.24); }
+    .tag { font-size: 11px; color: #f87171; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+    .name { font-size: 18px; font-weight: 600; }
+    .sub { font-size: 12px; color: #94a3b8; }
+    #hud {
+      position: absolute; left: 20px; right: 20px; bottom: 18px;
+      background: rgba(10, 16, 29, 0.84); border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 18px; padding: 12px 18px; display: flex; align-items: center; gap: 12px;
+      transition: opacity 220ms ease;
+    }
+    #hud.faded { opacity: 0; pointer-events: none; }
+    .hud-title { font-size: 15px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hud-btn {
+      padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18);
+      background: rgba(255,255,255,0.1); color: #fff; font-size: 13px; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage" class="hidden">
+    <iframe id="ytFrame" class="hidden" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+    <video id="videoEl" class="hidden" autoplay playsinline></video>
+  </div>
+
+  <div id="idle">
+    <header>
+      <div>
+        <div class="tag">ThingCast · YouTube &amp; Video</div>
+        <h1 style="font-size:26px;margin-top:4px;">Ready to Cast</h1>
+      </div>
+      <button class="pill" id="homeBtn">← Home</button>
+    </header>
+    <div class="sub">Open <strong style="color:#38bdf8;">http://superbird.local:8891/cast</strong> on your phone or laptop, or pick a stream below:</div>
+    <section class="presets" id="presets"></section>
+    <footer class="sub" style="display:flex;justify-content:space-between;">
+      <span>Dial: choose / seek ±10s · Click: play/pause</span>
+      <span>Top 3: Mute · Back: Home</span>
+    </footer>
+  </div>
+
+  <div id="hud" class="hidden">
+    <div class="hud-title" id="hudTitle">Casting…</div>
+    <button class="hud-btn" id="hudPlay">❚❚</button>
+    <button class="hud-btn" id="hudMute">🔊</button>
+    <button class="hud-btn" id="hudNext">⏭</button>
+    <button class="hud-btn" id="hudStop">⏹</button>
+  </div>
+
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

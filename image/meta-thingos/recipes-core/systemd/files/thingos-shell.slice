@@ -1,0 +1,7 @@
+[Unit]
+Description=ThingOS Native 60fps Slint Shell Slice
+
+[Slice]
+MemoryHigh=60M
+MemoryMax=75M
+CPUWeight=150

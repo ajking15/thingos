@@ -1,0 +1,8 @@
+{
+  "name": "@superbird/app-home-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "bun ../../cli/src/index.ts build . --out ../../../dist/home-assistant.ctapp"
+  }
+}

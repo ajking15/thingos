@@ -1,0 +1,19 @@
+[Unit]
+Description=ThingOS Wayland Compositor (Weston DRM/KMS + Panfrost Mali-G31)
+After=systemd-udevd.service
+Before=superbird-shell.service
+
+[Service]
+Type=simple
+Slice=thingos-shell.slice
+OOMScoreAdjust=-600
+Environment=XDG_RUNTIME_DIR=/run/superbird
+Environment=MESA_LOADER_DRIVER_OVERRIDE=panfrost
+ExecStartPre=/bin/mkdir -p /run/superbird
+ExecStartPre=/bin/chmod 0700 /run/superbird
+ExecStart=/usr/bin/weston --config=/etc/superbird/weston.ini --socket=wayland-0
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

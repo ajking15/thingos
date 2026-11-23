@@ -1,0 +1,1117 @@
+//! axum HTTP + WebSocket app server for `superbirdd`.
+//!
+//! | Route                          | Purpose                                                    |
+//! |--------------------------------|------------------------------------------------------------|
+//! | `GET  /api/health`             | Liveness + version                                         |
+//! | `GET  /api/apps`               | Installed (and dev) app manifests                          |
+//! | `POST /api/apps/install`       | Hot-install a raw `.ctapp` body (optional SHA-256 header)  |
+//! | `DELETE /api/apps/{id}`        | Uninstall an app                                           |
+//! | `GET  /api/shell/ws`           | Shell IPC: `DaemonEvent` out / `ShellCommand` in (JSON)    |
+//! | `GET  /api/apps/{id}/ws`       | Per-app event stream filtered by manifest permissions      |
+//! | `GET  /apps/{id}/{*path}`      | Static files of installed web apps                         |
+
+use std::path::PathBuf;
+
+use axum::body::{Body, Bytes};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use superbird_protocol::{DaemonEvent, Permission, ShellCommand};
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::installer::safe_relative;
+use crate::media::cast::{CAST_REMOTE_HTML, MAX_CAST_UPLOAD_BYTES, YOUTUBE_CAST_APP_ID};
+use crate::media::MediaCommand;
+use crate::state::AppState;
+
+pub const SHA256_HEADER: &str = "x-ctapp-sha256";
+pub const SWU_SHA256_HEADER: &str = "x-swu-sha256";
+/// Max `.swu` OTA image size accepted in-band (256 MB).
+const MAX_SWU_BYTES: usize = 256 * 1024 * 1024;
+
+/// Loopback-only router for the WebView app runtime (`127.0.0.1:8892`), exposing only static
+/// app assets and the permission-filtered per-app WebSocket (no install/admin endpoints).
+pub fn app_runtime_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/apps/{id}/ws", get(app_ws))
+        .route("/api/apps/{id}/kv", get(app_kv_get).put(app_kv_set).delete(app_kv_delete))
+        .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
+        .route("/api/media/status", get(media_status))
+        .route("/api/bluetooth/discoverable", post(bluetooth_discoverable))
+        .route("/api/cast/status", get(cast_status))
+        .route("/api/cast/play", post(cast_play))
+        .route("/api/cast/control", post(cast_control))
+        .route("/api/cast/media/{file}", get(cast_media_file))
+        .route("/api/ota/status", get(ota_status))
+        .route("/api/spotify/devices", get(spotify_devices))
+        .route("/api/spotify/transfer", post(spotify_transfer))
+        .route("/apps/{id}", get(app_root_redirect))
+        .route("/apps/{id}/", get(app_index))
+        .route("/apps/{id}/{*path}", get(app_file))
+        .with_state(state)
+}
+
+pub fn router(state: AppState) -> Router {
+    let body_limit = state.config.max_bundle_bytes;
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/apps", get(list_apps))
+        .route(
+            "/api/apps/install",
+            post(install_app).layer(DefaultBodyLimit::max(body_limit)),
+        )
+        .route("/api/apps/{id}", delete(uninstall_app))
+        .route("/api/apps/{id}/ws", get(app_ws))
+        .route("/api/apps/{id}/kv", get(app_kv_get).put(app_kv_set).delete(app_kv_delete))
+        .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
+        .route("/api/shell/ws", get(shell_ws))
+        .route("/cast", get(cast_remote_page))
+        .route(
+            "/api/cast/upload",
+            post(cast_upload).layer(DefaultBodyLimit::max(MAX_CAST_UPLOAD_BYTES)),
+        )
+        .route("/api/media/status", get(media_status))
+        .route("/api/bluetooth/discoverable", post(bluetooth_discoverable))
+        .route("/api/cast/status", get(cast_status))
+        .route("/api/cast/play", post(cast_play))
+        .route("/api/cast/control", post(cast_control))
+        .route("/api/cast/media/{file}", get(cast_media_file))
+        .route("/api/ota/status", get(ota_status))
+        .route(
+            "/api/ota/install",
+            post(ota_install).layer(DefaultBodyLimit::max(MAX_SWU_BYTES)),
+        )
+        .route("/api/ota/confirm", post(ota_confirm))
+        .route("/api/ota/reboot", post(ota_reboot))
+        .route("/api/spotify/login", get(spotify_login))
+        .route("/api/spotify/callback", get(spotify_callback))
+        .route("/api/spotify/logout", post(spotify_logout))
+        .route("/api/spotify/devices", get(spotify_devices))
+        .route("/api/spotify/transfer", post(spotify_transfer))
+        .route("/apps/{id}", get(app_root_redirect))
+        .route("/apps/{id}/", get(app_index))
+        .route("/apps/{id}/{*path}", get(app_file))
+        .with_state(state)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self { status, message: message.into() }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+fn internal(err: impl std::fmt::Display) -> ApiError {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+}
+
+fn check_token(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(expected) = &state.config.install_token else {
+        return Ok(());
+    };
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    // Constant-time comparison.
+    let ok = provided.len() == expected.len()
+        && provided
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::new(StatusCode::UNAUTHORIZED, "missing or invalid install token"))
+    }
+}
+
+fn parse_app_id(raw: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(raw).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid app id"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// REST
+
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let status = state.system_status().await;
+    let display = state.display.status().await;
+    let psi = state.inner.lock().await.last_psi;
+    Json(json!({
+        "ok": true,
+        "service": "superbirdd",
+        "version": env!("CARGO_PKG_VERSION"),
+        "active_app_id": status.active_app_id,
+        "install_auth": state.config.install_token.is_some(),
+        "display": display,
+        "memory": {
+            "used_mb": status.ram_used_mb,
+            "total_mb": status.ram_total_mb,
+            "psi": psi,
+        },
+    }))
+}
+
+async fn list_apps(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let st = state.clone();
+    let apps = tokio::task::spawn_blocking(move || st.apps()).await.map_err(internal)?;
+    Ok(Json(json!({ "apps": apps })))
+}
+
+async fn install_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    check_token(&state, &headers)?;
+    if body.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "empty request body; POST the raw .ctapp bytes"));
+    }
+    let expected_sha = headers
+        .get(SHA256_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    let outcome = {
+        let _guard = state.install_lock.lock().await;
+        let installer = state.installer.clone();
+        tokio::task::spawn_blocking(move || installer.install_bytes(&body, expected_sha.as_deref()))
+            .await
+            .map_err(internal)?
+            .map_err(|err| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, format!("{err:#}")))?
+    };
+
+    let app_id = outcome.manifest.id;
+    let evicted = state.evict_if_active(app_id).await;
+    state.emit(DaemonEvent::AppInstalled {
+        app: outcome.manifest.clone(),
+        sha256: outcome.sha256.clone(),
+    });
+    state.emit(DaemonEvent::AppsChanged { apps: state.apps() });
+    let refreshed = state.refresh_app_widgets(app_id).await;
+    state.emit(DaemonEvent::Toast {
+        message: format!(
+            "{} {} v{}",
+            if outcome.replaced { "Updated" } else { "Installed" },
+            outcome.manifest.name,
+            outcome.manifest.version
+        ),
+    });
+    info!(%app_id, refreshed, evicted, "Hot-installed app");
+
+    let status = if outcome.replaced { StatusCode::OK } else { StatusCode::CREATED };
+    Ok((
+        status,
+        Json(json!({
+            "app": outcome.manifest,
+            "sha256": outcome.sha256,
+            "files": outcome.files,
+            "unpacked_bytes": outcome.unpacked_bytes,
+            "replaced": outcome.replaced,
+            "widgets_refreshed": refreshed,
+            "app_restarted": evicted,
+        })),
+    ))
+}
+
+async fn uninstall_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    check_token(&state, &headers)?;
+    let app_id = parse_app_id(&id)?;
+    let removed = {
+        let _guard = state.install_lock.lock().await;
+        let installer = state.installer.clone();
+        tokio::task::spawn_blocking(move || installer.uninstall(app_id))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?
+    };
+    if !removed {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "app not installed"));
+    }
+    state.evict_if_active(app_id).await;
+    state.emit(DaemonEvent::AppUninstalled { app_id });
+    state.emit(DaemonEvent::AppsChanged { apps: state.apps() });
+    state.refresh_app_widgets(app_id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-app KV store & settings config (used by @superbird/sdk)
+
+fn app_store_path(state: &AppState, app_id: Uuid, filename: &str) -> Result<PathBuf, ApiError> {
+    let dir = state.installer.app_dir(app_id);
+    if !dir.exists() && state.find_app(app_id).is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "app not installed"));
+    }
+    let store_dir = state.config.apps_dir.join(".store").join(app_id.to_string());
+    std::fs::create_dir_all(&store_dir).map_err(internal)?;
+    Ok(store_dir.join(filename))
+}
+
+fn read_json_map(path: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Deserialize)]
+struct KvKeyQuery {
+    key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KvSetBody {
+    key: String,
+    value: serde_json::Value,
+}
+
+async fn app_kv_get(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<KvKeyQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let (_, manifest) = state
+        .find_app(app_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "app not installed"))?;
+    if !manifest.permissions.contains(&Permission::Kv) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "app lacks `kv` permission"));
+    }
+    let path = app_store_path(&state, app_id, "kv.json")?;
+    let map = read_json_map(&path);
+    if let Some(key) = q.key {
+        Ok(Json(json!({ "key": key, "value": map.get(&key).cloned() })))
+    } else {
+        Ok(Json(json!({ "entries": map })))
+    }
+}
+
+async fn app_kv_set(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<KvSetBody>,
+) -> Result<StatusCode, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let (_, manifest) = state
+        .find_app(app_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "app not installed"))?;
+    if !manifest.permissions.contains(&Permission::Kv) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "app lacks `kv` permission"));
+    }
+    let path = app_store_path(&state, app_id, "kv.json")?;
+    let mut map = read_json_map(&path);
+    map.insert(body.key, body.value);
+    std::fs::write(&path, serde_json::to_string_pretty(&map).map_err(internal)?).map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn app_kv_delete(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<KvKeyQuery>,
+) -> Result<StatusCode, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let (_, manifest) = state
+        .find_app(app_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "app not installed"))?;
+    if !manifest.permissions.contains(&Permission::Kv) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "app lacks `kv` permission"));
+    }
+    let key = q
+        .key
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing `key` query param"))?;
+    let path = app_store_path(&state, app_id, "kv.json")?;
+    let mut map = read_json_map(&path);
+    map.remove(&key);
+    std::fs::write(&path, serde_json::to_string_pretty(&map).map_err(internal)?).map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn app_config_get(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let path = app_store_path(&state, app_id, "config.json")?;
+    let map = read_json_map(&path);
+    Ok(Json(json!({ "config": map })))
+}
+
+async fn app_config_set(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let path = app_store_path(&state, app_id, "config.json")?;
+    std::fs::write(&path, serde_json::to_string_pretty(&body).map_err(internal)?).map_err(internal)?;
+    Ok(Json(json!({ "config": body })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Media & Spotify Web API (OAuth 2.0 PKCE)
+
+async fn media_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let media = state.inner.lock().await.media.clone();
+    let bridge = state.media_bridge.status().await;
+    Json(json!({
+        "media": media,
+        "bridge": bridge,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscoverableBody {
+    #[serde(default = "default_discoverable_secs")]
+    timeout_secs: u32,
+}
+
+fn default_discoverable_secs() -> u32 {
+    120
+}
+
+async fn bluetooth_discoverable(
+    State(state): State<AppState>,
+    Json(body): Json<DiscoverableBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let hardware_applied = state
+        .media_bridge
+        .avrcp
+        .set_discoverable(body.timeout_secs)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
+    Ok(Json(json!({
+        "discoverable": body.timeout_secs > 0,
+        "timeout_secs": body.timeout_secs,
+        "hardware_applied": hardware_applied,
+        "alias": "ThingOS",
+    })))
+}
+
+async fn spotify_login(State(state): State<AppState>) -> Result<Redirect, ApiError> {
+    let url = state
+        .media_bridge
+        .spotify
+        .start_auth()
+        .await
+        .map_err(|err| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, err.to_string()))?;
+    Ok(Redirect::temporary(&url))
+}
+
+#[derive(Debug, Deserialize)]
+struct SpotifyCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+async fn spotify_callback(
+    State(state): State<AppState>,
+    Query(q): Query<SpotifyCallbackQuery>,
+) -> Result<Html<String>, ApiError> {
+    if let Some(err) = q.error {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Spotify denied access: {err}")));
+    }
+    let code = q
+        .code
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing OAuth code"))?;
+    let st = q
+        .state
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing OAuth state"))?;
+
+    state
+        .media_bridge
+        .spotify
+        .finish_auth(&code, &st)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
+
+    // Kick off an immediate playback fetch so the shell updates right away.
+    if let Ok(Some((media, _))) = state.media_bridge.spotify.fetch_playback().await {
+        state.inner.lock().await.media = media.clone();
+        state.emit(DaemonEvent::MediaUpdated(media));
+    }
+    state.emit(DaemonEvent::Toast {
+        message: "Connected to Spotify".into(),
+    });
+
+    Ok(Html(
+        "<!doctype html><html><body style='background:#0a101d;color:#f8fafc;font-family:system-ui;padding:48px'>\
+         <h2>ThingOS connected to Spotify</h2>\
+         <p>You can close this window and return to your Car Thing.</p>\
+         </body></html>"
+            .into(),
+    ))
+}
+
+async fn spotify_logout(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.media_bridge.spotify.logout().await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn spotify_devices(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let devices = state
+        .media_bridge
+        .spotify
+        .list_devices()
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
+    Ok(Json(json!({ "devices": devices })))
+}
+
+#[derive(Debug, Deserialize)]
+struct TransferBody {
+    device_id: String,
+}
+
+async fn spotify_transfer(
+    State(state): State<AppState>,
+    Json(body): Json<TransferBody>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .media_bridge
+        .spotify
+        .send_command(MediaCommand::TransferDevice(body.device_id), true)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------------------------
+// ThingCast Receiver & Companion Web Remote
+
+async fn cast_remote_page() -> Html<&'static str> {
+    Html(CAST_REMOTE_HTML)
+}
+
+async fn cast_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!(state.cast.status().await))
+}
+
+#[derive(Debug, Deserialize)]
+struct CastPlayBody {
+    url: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    muted: Option<bool>,
+    #[serde(default)]
+    start_sec: Option<u32>,
+    #[serde(default)]
+    enqueue: bool,
+}
+
+async fn cast_play(
+    State(state): State<AppState>,
+    Json(body): Json<CastPlayBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let cast_state = state
+        .cast
+        .play_or_enqueue(&body.url, body.title, body.muted, body.start_sec, body.enqueue)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
+
+    // Wake the display and launch/resume the youtube-cast WebView app automatically.
+    state.display.wake().await;
+    if let Ok(app_id) = Uuid::parse_str(YOUTUBE_CAST_APP_ID) {
+        state
+            .handle_shell_command(ShellCommand::LaunchApp { app_id })
+            .await;
+    }
+    if let Some(active) = &cast_state.active {
+        state.emit(DaemonEvent::Toast {
+            message: format!("Casting: {}", active.title),
+        });
+    }
+    state.emit(DaemonEvent::CastUpdated(cast_state.clone()));
+    Ok(Json(json!(cast_state)))
+}
+
+#[derive(Debug, Deserialize)]
+struct CastUploadQuery {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn cast_upload(
+    State(state): State<AppState>,
+    Query(q): Query<CastUploadQuery>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ext = q
+        .name
+        .as_deref()
+        .and_then(|n| n.rsplit('.').next())
+        .unwrap_or("mp4");
+    let filename = state
+        .cast
+        .store_upload(&body, ext)
+        .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
+    let url = format!("/api/cast/media/{filename}");
+    let title = q.name.unwrap_or_else(|| "Local Video".into());
+    let cast_state = state
+        .cast
+        .play_or_enqueue(&url, Some(title), None, Some(0), false)
+        .await
+        .map_err(internal)?;
+
+    state.display.wake().await;
+    if let Ok(app_id) = Uuid::parse_str(YOUTUBE_CAST_APP_ID) {
+        state
+            .handle_shell_command(ShellCommand::LaunchApp { app_id })
+            .await;
+    }
+    state.emit(DaemonEvent::CastUpdated(cast_state.clone()));
+    Ok(Json(json!(cast_state)))
+}
+
+async fn cast_media_file(
+    State(state): State<AppState>,
+    AxumPath(file): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "cast media not found");
+    let path = state.cast.upload_path(&file).ok_or_else(not_found)?;
+    let bytes = tokio::fs::read(&path).await.map_err(|_| not_found())?;
+    let ct = match path.extension().and_then(|e| e.to_str()) {
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        _ => "video/mp4",
+    };
+    let mut resp = Response::new(Body::from(bytes));
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
+}
+
+#[derive(Debug, Deserialize)]
+struct CastControlBody {
+    action: String,
+    #[serde(default)]
+    value: Option<f64>,
+}
+
+async fn cast_control(
+    State(state): State<AppState>,
+    Json(body): Json<CastControlBody>,
+) -> Json<serde_json::Value> {
+    let (cast_state, stopped) = state.cast.apply_control(&body.action, body.value).await;
+    state.emit(DaemonEvent::CastCommand {
+        action: body.action,
+        value: body.value,
+    });
+    state.emit(DaemonEvent::CastUpdated(cast_state.clone()));
+    if stopped {
+        state
+            .handle_shell_command(ShellCommand::ReturnHome { freeze_active: true })
+            .await;
+    }
+    Json(json!(cast_state))
+}
+
+// ---------------------------------------------------------------------------------------------
+// In-Band A/B OTA (SWUpdate + U-Boot 3-strike rollback)
+
+async fn ota_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let status = state.ota.status().await;
+    Json(json!(status))
+}
+
+async fn ota_install(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    check_token(&state, &headers)?;
+    if body.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "empty body; POST the raw .swu archive",
+        ));
+    }
+    let expected_sha = headers
+        .get(SWU_SHA256_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let outcome = state
+        .ota
+        .install_swu(&body, expected_sha.as_deref())
+        .await
+        .map_err(|err| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, format!("{err:#}")))?;
+
+    state.emit(DaemonEvent::Toast {
+        message: format!(
+            "OTA staged to Slot {} — reboot to apply",
+            outcome.target_slot.label()
+        ),
+    });
+    Ok(Json(json!(outcome)))
+}
+
+async fn ota_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    check_token(&state, &headers)?;
+    let confirmed = state.ota.confirm_boot_healthy().map_err(internal)?;
+    Ok(Json(json!({ "confirmed": confirmed, "status": state.ota.status().await })))
+}
+
+async fn ota_reboot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    check_token(&state, &headers)?;
+    state.ota.reboot().await.map_err(internal)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Static web-app hosting
+
+async fn app_root_redirect(AxumPath(id): AxumPath<String>) -> Redirect {
+    Redirect::permanent(&format!("/apps/{id}/"))
+}
+
+async fn app_index(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let entry = state
+        .find_app(app_id)
+        .and_then(|(_, m)| m.app.map(|a| a.entry))
+        .unwrap_or_else(|| "index.html".into());
+    serve_app_file(&state, app_id, &entry).await
+}
+
+async fn app_file(
+    State(state): State<AppState>,
+    AxumPath((id, path)): AxumPath<(String, String)>,
+) -> Result<Response, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    serve_app_file(&state, app_id, &path).await
+}
+
+async fn serve_app_file(state: &AppState, app_id: Uuid, rel: &str) -> Result<Response, ApiError> {
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "not found");
+    let rel = safe_relative(rel).ok_or_else(not_found)?;
+    let (dir, _) = state.find_app(app_id).ok_or_else(not_found)?;
+    let mut path: PathBuf = dir.join(&rel);
+    if path.is_dir() {
+        path.push("index.html");
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(|_| not_found())?;
+    let mut resp = Response::new(Body::from(bytes));
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(&path)));
+    // Hot installs must be visible immediately.
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    Ok(resp)
+}
+
+fn content_type(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json" | "map") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("wasm") => "application/wasm",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// WebSockets
+
+async fn shell_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| shell_session(socket, state))
+}
+
+async fn send_event(sink: &mut futures_util::stream::SplitSink<WebSocket, Message>, ev: &DaemonEvent) -> bool {
+    match serde_json::to_string(ev) {
+        Ok(text) => sink.send(Message::Text(text.into())).await.is_ok(),
+        Err(_) => true,
+    }
+}
+
+/// Full-duplex shell IPC session (replaces the old newline-delimited TCP protocol).
+async fn shell_session(socket: WebSocket, state: AppState) {
+    info!("Shell connected over WebSocket");
+    let (mut sink, mut stream) = socket.split();
+    let mut rx = state.events.subscribe();
+
+    for ev in state.snapshot_events().await {
+        if !send_event(&mut sink, &ev).await {
+            return;
+        }
+    }
+
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(ev) => if !send_event(&mut sink, &ev).await { break },
+                Err(RecvError::Lagged(n)) => warn!(skipped = n, "Shell session lagging; dropped events"),
+                Err(RecvError::Closed) => break,
+            },
+            msg = stream.next() => match msg {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ShellCommand>(&text) {
+                    Ok(cmd) => state.handle_shell_command(cmd).await,
+                    Err(err) => warn!(%err, "Invalid ShellCommand JSON"),
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+    info!("Shell WebSocket closed");
+}
+
+async fn app_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let app_id = parse_app_id(&id)?;
+    let (_, manifest) = state
+        .find_app(app_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "app not installed"))?;
+    let perms = manifest.permissions;
+    Ok(ws.on_upgrade(move |socket| app_session(socket, state, app_id, perms)))
+}
+
+/// Event stream for a running web app. Media events require `media.read`; media commands
+/// require `media.control`. `app_installed` for this app id doubles as a hot-reload hint.
+async fn app_session(socket: WebSocket, state: AppState, app_id: Uuid, perms: Vec<Permission>) {
+    let can_read_media = perms.contains(&Permission::MediaRead);
+    let can_control_media = perms.contains(&Permission::MediaControl);
+    let (mut sink, mut stream) = socket.split();
+    let mut rx = state.events.subscribe();
+
+    let is_cast_app = Uuid::parse_str(YOUTUBE_CAST_APP_ID).ok() == Some(app_id);
+    let allowed = |ev: &DaemonEvent| match ev {
+        DaemonEvent::Input(_) | DaemonEvent::SystemStatus(_) => true,
+        DaemonEvent::MediaUpdated(_) => can_read_media,
+        DaemonEvent::CastUpdated(_) | DaemonEvent::CastCommand { .. } => is_cast_app,
+        DaemonEvent::AppInstalled { app, .. } => app.id == app_id,
+        DaemonEvent::AppUninstalled { app_id: id } => *id == app_id,
+        _ => false,
+    };
+
+    let mut initial = vec![DaemonEvent::SystemStatus(state.system_status().await)];
+    if can_read_media {
+        initial.push(DaemonEvent::MediaUpdated(state.inner.lock().await.media.clone()));
+    }
+    if is_cast_app {
+        initial.push(DaemonEvent::CastUpdated(state.cast.status().await));
+    }
+    for ev in &initial {
+        if !send_event(&mut sink, ev).await {
+            return;
+        }
+    }
+
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(ev) if allowed(&ev) => if !send_event(&mut sink, &ev).await { break },
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            },
+            msg = stream.next() => match msg {
+                Some(Ok(Message::Text(text))) => {
+                    let cmd = match serde_json::from_str::<ShellCommand>(&text) {
+                        Ok(cmd) => cmd,
+                        Err(err) => { warn!(%app_id, %err, "Invalid app command"); continue; }
+                    };
+                    let permitted = match &cmd {
+                        ShellCommand::ReturnHome { .. } => true,
+                        ShellCommand::MediaTogglePlay
+                        | ShellCommand::MediaNext
+                        | ShellCommand::MediaPrev
+                        | ShellCommand::SetVolume { .. } => can_control_media,
+                        _ => false,
+                    };
+                    if permitted {
+                        state.handle_shell_command(cmd).await;
+                    } else {
+                        let err = json!({ "event": "error", "message": "command not permitted for this app" });
+                        if sink.send(Message::Text(err.to_string().into())).await.is_err() { break }
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::installer::tests::{build_zip, manifest_json, temp_apps_dir, valid_bundle, TEST_APP_ID};
+    use crate::state::Config;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use sha2::{Digest, Sha256};
+    use superbird_protocol::WidgetSize;
+    use tower::ServiceExt;
+
+    fn test_state(token: Option<&str>) -> (AppState, PathBuf) {
+        let dir = temp_apps_dir();
+        let state = AppState::new(Config {
+            bind_addr: "127.0.0.1:0".into(),
+            app_bind_addr: None,
+            apps_dir: dir.clone(),
+            dev_apps_dir: None,
+            install_token: token.map(str::to_owned),
+            max_bundle_bytes: 1024 * 1024,
+            app_base_url: "http://localhost:8891".into(),
+        });
+        (state, dir)
+    }
+
+    async fn body_json(resp: Response) -> serde_json::Value {
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn install_req() -> axum::http::request::Builder {
+        Request::post("/api/apps/install").header(header::CONTENT_TYPE, "application/octet-stream")
+    }
+
+    #[tokio::test]
+    async fn install_serve_and_hot_refresh_widget() {
+        let (state, dir) = test_state(None);
+        let app = router(state.clone());
+        let mut events = state.events.subscribe();
+
+        // Register a widget instance before the app exists -> error tree.
+        state
+            .handle_shell_command(ShellCommand::AddWidget {
+                instance_id: "w1".into(),
+                app_id: Uuid::parse_str(TEST_APP_ID).unwrap(),
+                widget_id: "w".into(),
+                size: WidgetSize::Medium3x1,
+            })
+            .await;
+
+        let bytes = valid_bundle();
+        let sha = hex::encode(Sha256::digest(&bytes));
+        let resp = app
+            .clone()
+            .oneshot(install_req().header(SHA256_HEADER, &sha).body(Body::from(bytes)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body = body_json(resp).await;
+        assert_eq!(body["sha256"], sha);
+        assert_eq!(body["widgets_refreshed"], 1);
+
+        // The hot install re-rendered the widget with the real QuickJS bundle.
+        let mut saw_real_tree = false;
+        while let Ok(ev) = events.try_recv() {
+            if let DaemonEvent::WidgetUpdated(snap) = ev {
+                if let superbird_protocol::WidgetNode::Text { value, .. } = &snap.tree {
+                    saw_real_tree |= value == "v1";
+                }
+            }
+        }
+        assert!(saw_real_tree, "expected WidgetUpdated with rendered QuickJS tree");
+
+        let resp = app.clone().oneshot(Request::get("/api/apps").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(body_json(resp).await["apps"][0]["name"], "Test App");
+
+        let resp = app
+            .clone()
+            .oneshot(Request::get(format!("/apps/{TEST_APP_ID}/")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+
+        let resp = app
+            .clone()
+            .oneshot(Request::get(format!("/apps/{TEST_APP_ID}/../../etc/passwd")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::OK);
+
+        // Re-install -> 200 + replaced.
+        let bytes = valid_bundle();
+        let resp = app.clone().oneshot(install_req().body(Body::from(bytes)).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["replaced"], true);
+
+        let resp = app
+            .clone()
+            .oneshot(Request::delete(format!("/api/apps/{TEST_APP_ID}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn install_rejects_bad_bundles_and_auth() {
+        let (state, dir) = test_state(Some("s3cret"));
+        let app = router(state);
+
+        let bytes = valid_bundle();
+        let resp = app.clone().oneshot(install_req().body(Body::from(bytes.clone())).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                install_req()
+                    .header(header::AUTHORIZATION, "Bearer s3cret")
+                    .header(SHA256_HEADER, "00")
+                    .body(Body::from(bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body_json(resp).await["error"].as_str().unwrap().contains("SHA-256"));
+
+        let manifest = manifest_json();
+        let broken = build_zip(&[("manifest.json", &manifest)]);
+        let resp = app
+            .clone()
+            .oneshot(
+                install_req()
+                    .header(header::AUTHORIZATION, "Bearer s3cret")
+                    .body(Body::from(broken))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let too_big = vec![0u8; 2 * 1024 * 1024];
+        let resp = app
+            .oneshot(
+                install_req()
+                    .header(header::AUTHORIZATION, "Bearer s3cret")
+                    .body(Body::from(too_big))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn media_status_and_spotify_login_unconfigured() {
+        let (state, dir) = test_state(None);
+        let app = router(state);
+
+        let resp = app
+            .clone()
+            .oneshot(Request::get("/api/media/status").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["bridge"]["active_source"], "local_fallback");
+        assert_eq!(body["bridge"]["avrcp"]["connected"], false);
+
+        let resp = app
+            .oneshot(Request::get("/api/spotify/login").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cast_remote_and_play_control_endpoints() {
+        let (state, dir) = test_state(None);
+        let app = router(state);
+
+        let resp = app
+            .clone()
+            .oneshot(Request::get("/cast").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/cast/play")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"url":"https://youtu.be/jfKfPfyJRdk","title":"Lofi Girl"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["active"]["video_id"], "jfKfPfyJRdk");
+        assert_eq!(body["is_playing"], true);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/cast/control")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"action":"stop"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert!(body["active"].is_null());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

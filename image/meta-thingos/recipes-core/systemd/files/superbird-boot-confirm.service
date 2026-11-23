@@ -1,0 +1,12 @@
+[Unit]
+Description=ThingOS A/B OTA Boot Health Confirmation (resets U-Boot 3-strike bootcount)
+After=superbirdd.service superbird-shell.service
+Requires=superbirdd.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'fw_setenv upgrade_available 0 && fw_setenv bootcount 0'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

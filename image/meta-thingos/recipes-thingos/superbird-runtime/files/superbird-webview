@@ -1,0 +1,53 @@
+#!/bin/sh
+# Single-active-app WebView launcher executed inside app-runtime.slice
+# (MemoryHigh=200M, MemoryMax=240M) by superbirdd.
+#
+# Usage: superbird-webview <url>
+# Example: superbird-webview http://127.0.0.1:8892/apps/<uuid>/app/index.html
+
+set -eu
+
+URL="${1:-}"
+if [ -z "$URL" ]; then
+    echo "usage: superbird-webview <url>" >&2
+    exit 2
+fi
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/superbird}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-panfrost}"
+export WPE_BROWSER_APP_ID="superbird-webview"
+export WEBKIT_DISABLE_COMPOSITING_MODE=0
+
+# Prefer WPE WebKit (cog) for low ~45 MB RSS on the 512 MB Car Thing.
+if command -v cog >/dev/null 2>&1; then
+    exec cog \
+        --platform=wl \
+        --bg-color=#0a101d \
+        --enable-webgl=1 \
+        --enable-media-capabilities=1 \
+        --enable-developer-extras=0 \
+        "$URL"
+fi
+
+# Fallback: single-process Chromium over Wayland/Ozone.
+for bin in chromium chromium-browser google-chrome; do
+    if command -v "$bin" >/dev/null 2>&1; then
+        exec "$bin" \
+            --kiosk \
+            --ozone-platform=wayland \
+            --enable-features=UseOzonePlatform \
+            --single-process \
+            --no-sandbox \
+            --disable-dev-shm-usage \
+            --disable-gpu-sandbox \
+            --disable-extensions \
+            --no-first-run \
+            --autoplay-policy=no-user-gesture-required \
+            --window-size=800,480 \
+            --app="$URL"
+    fi
+done
+
+echo "superbird-webview: neither 'cog' (WPE WebKit) nor 'chromium' found in PATH" >&2
+exit 127

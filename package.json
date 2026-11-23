@@ -1,0 +1,17 @@
+{
+  "name": "thingos",
+  "private": true,
+  "workspaces": [
+    "packages/cli",
+    "packages/sdk",
+    "packages/widget-sdk",
+    "packages/create-superbird-app",
+    "packages/apps/*"
+  ],
+  "scripts": {
+    "build:apps": "bun packages/cli/src/index.ts build-all",
+    "ctapp": "bun packages/cli/src/index.ts",
+    "test:cli": "bun test packages/cli",
+    "typecheck": "bun run --filter '*' typecheck"
+  }
+}

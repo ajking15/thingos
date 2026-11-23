@@ -1,0 +1,944 @@
+mod builtin;
+mod grid;
+mod ipc;
+mod state;
+mod tree_layout;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use anyhow::Result;
+use slint::{ModelRc, SharedString, VecModel};
+use superbird_protocol::{
+    DaemonEvent, HardwareButton, InputEvent, PressKind, ShellCommand, WidgetColor, WidgetTextStyle,
+};
+use tokio::sync::mpsc::UnboundedSender;
+use tracing::info;
+
+use crate::ipc::IpcNotice;
+use crate::state::{HomescreenState, WidgetSource};
+use crate::tree_layout::{Prim, PrimKind};
+
+slint::include_modules!();
+
+const DOCK_SLOTS: i32 = 5;
+
+fn color_id(c: WidgetColor) -> i32 {
+    match c {
+        WidgetColor::Primary => 0,
+        WidgetColor::Muted => 1,
+        WidgetColor::Accent => 2,
+        WidgetColor::Amber => 3,
+        WidgetColor::Emerald => 4,
+        WidgetColor::Rose => 5,
+    }
+}
+
+fn prim_kind_id(k: PrimKind) -> i32 {
+    match k {
+        PrimKind::Text => 0,
+        PrimKind::Icon => 1,
+        PrimKind::Progress => 2,
+        PrimKind::Toggle => 3,
+        PrimKind::Button => 4,
+    }
+}
+
+fn to_ui_prim(p: Prim) -> UiPrim {
+    UiPrim {
+        kind: prim_kind_id(p.kind),
+        x: p.x,
+        y: p.y,
+        w: p.w,
+        h: p.h,
+        text: SharedString::from(p.text),
+        color_id: color_id(p.color),
+        font_size: tree_layout::font_size(p.style),
+        font_weight: tree_layout::font_weight(p.style),
+        is_mono: matches!(p.style, WidgetTextStyle::Mono),
+        value: p.value,
+        active: p.active,
+        action: SharedString::from(p.action),
+    }
+}
+
+fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
+    let time_str = ui.get_clock_text();
+    let date_str = "Sun, Nov 22 · Next: OS Sync 2:00 PM";
+
+    let ui_widgets: Vec<UiWidget> = st
+        .page_widgets()
+        .into_iter()
+        .map(|w| {
+            let tree = st.render_tree(w, time_str.as_str(), date_str);
+            let (cw, ch) = grid::content_px(w.size);
+            let prims: Vec<UiPrim> = tree_layout::layout(&tree, cw, ch)
+                .into_iter()
+                .map(to_ui_prim)
+                .collect();
+
+            UiWidget {
+                instance_id: SharedString::from(w.instance_id.as_str()),
+                title: SharedString::from(st.widget_title(w)),
+                col: w.col as i32,
+                row: w.row as i32,
+                cols: w.size.cols() as i32,
+                rows: w.size.rows() as i32,
+                size_label: SharedString::from(w.size.label()),
+                can_resize: st.can_resize(&w.instance_id),
+                is_quickjs: w.is_quickjs(),
+                prims: ModelRc::new(VecModel::from(prims)),
+            }
+        })
+        .collect();
+    ui.set_widgets(ModelRc::new(VecModel::from(ui_widgets)));
+
+    let ui_catalog: Vec<UiCatalogItem> = st
+        .catalog()
+        .into_iter()
+        .map(|c| UiCatalogItem {
+            catalog_id: SharedString::from(c.catalog_id),
+            app_name: SharedString::from(c.app_name),
+            title: SharedString::from(c.title),
+            size_label: SharedString::from(c.default_size.label()),
+            is_quickjs: c.is_quickjs,
+            fits: c.fits,
+        })
+        .collect();
+    ui.set_catalog_items(ModelRc::new(VecModel::from(ui_catalog)));
+
+    let ui_slots: Vec<UiMoveSlot> = st
+        .moving_instance_id
+        .as_deref()
+        .map(|id| {
+            st.valid_move_slots(id)
+                .into_iter()
+                .map(|s| UiMoveSlot {
+                    col: s.col as i32,
+                    row: s.row as i32,
+                    cols: s.cols as i32,
+                    rows: s.rows as i32,
+                    is_current: s.is_current,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ui.set_move_slots(ModelRc::new(VecModel::from(ui_slots)));
+
+    ui.set_edit_mode(st.edit_mode);
+    ui.set_picker_open(st.picker_open);
+    ui.set_active_page(st.active_page as i32);
+    ui.set_moving_instance_id(SharedString::from(
+        st.moving_instance_id.as_deref().unwrap_or(""),
+    ));
+    ui.set_brightness_pct(st.brightness_pct as i32);
+    ui.set_standby_track(SharedString::from(st.media.track_title.as_str()));
+    ui.set_standby_artist(SharedString::from(st.media.artist.as_str()));
+    ui.set_standby_playing(st.media.is_playing);
+    ui.set_ram_text(SharedString::from(format!(
+        "{} / {} MB · Slot {}",
+        st.ram_used_mb, st.ram_total_mb, st.active_slot
+    )));
+}
+
+fn register_quickjs_widgets(st: &HomescreenState, ipc_tx: &UnboundedSender<ShellCommand>) {
+    for w in &st.widgets {
+        if let WidgetSource::QuickJs { app_id, widget_id } = &w.source {
+            let _ = ipc_tx.send(ShellCommand::AddWidget {
+                instance_id: w.instance_id.clone(),
+                app_id: *app_id,
+                widget_id: widget_id.clone(),
+                size: w.size,
+            });
+        }
+    }
+}
+
+fn dispatch_action(
+    ui: &SuperbirdShell,
+    st: &mut HomescreenState,
+    ipc_tx: &UnboundedSender<ShellCommand>,
+    instance_id: &str,
+    action: &str,
+) {
+    match action {
+        "media.toggle_play" => {
+            st.media.is_playing = !st.media.is_playing;
+            let _ = ipc_tx.send(ShellCommand::MediaTogglePlay);
+            sync_ui(ui, st);
+        }
+        "media.next" => {
+            let _ = ipc_tx.send(ShellCommand::MediaNext);
+            ui.set_toast_text(SharedString::from("Next track"));
+        }
+        "media.prev" => {
+            let _ = ipc_tx.send(ShellCommand::MediaPrev);
+            ui.set_toast_text(SharedString::from("Previous track"));
+        }
+        _ => {
+            info!(%instance_id, %action, "Dispatching QuickJS widget action");
+            let _ = ipc_tx.send(ShellCommand::WidgetAction {
+                instance_id: instance_id.to_string(),
+                action: action.to_string(),
+            });
+            ui.set_toast_text(SharedString::from(format!("Action: {action}")));
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt().init();
+
+    let state_path = std::env::var("SUPERBIRD_STATE_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("./data/homescreen.json"));
+    let daemon_addr =
+        std::env::var("SUPERBIRD_ADDR").unwrap_or_else(|_| "127.0.0.1:8891".into());
+
+    let ui = SuperbirdShell::new()?;
+    let state = Rc::new(RefCell::new(HomescreenState::new(Some(state_path))));
+
+    // Initial render before IPC connects
+    sync_ui(&ui, &state.borrow());
+
+    let ui_weak_ipc = ui.as_weak();
+    let ipc_tx_holder: Rc<RefCell<Option<UnboundedSender<ShellCommand>>>> =
+        Rc::new(RefCell::new(None));
+
+    // Use a channel-backed Slint callback trampoline so the IPC thread never touches Rc<RefCell<..>>.
+    let (ev_tx, ev_rx) = std::sync::mpsc::channel::<IpcNotice>();
+    let ev_rx = Rc::new(RefCell::new(ev_rx));
+
+    let ipc_tx = ipc::spawn_ipc_client(daemon_addr, {
+        let ui_weak = ui_weak_ipc.clone();
+        move |notice| {
+            let _ = ev_tx.send(notice);
+            let _ = ui_weak.upgrade_in_event_loop(|_| {});
+        }
+    });
+    *ipc_tx_holder.borrow_mut() = Some(ipc_tx.clone());
+
+    // Poll IPC notices on the Slint event loop cleanly via a fast Slint timer (33ms = 30Hz check).
+    let ipc_timer = slint::Timer::default();
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let ev_rx = ev_rx.clone();
+        ipc_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(33),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else {
+                    return;
+                };
+                let mut changed = false;
+                while let Ok(notice) = ev_rx.borrow().try_recv() {
+                    match notice {
+                        IpcNotice::Connected => {
+                            ui.set_daemon_connected(true);
+                            register_quickjs_widgets(&state.borrow(), &ipc_tx);
+                            changed = true;
+                        }
+                        IpcNotice::Disconnected => {
+                            ui.set_daemon_connected(false);
+                        }
+                        IpcNotice::Event(ev) => {
+                            let mut st = state.borrow_mut();
+                            match ev {
+                                DaemonEvent::MediaUpdated(media) => {
+                                    st.media = media;
+                                    changed = true;
+                                }
+                                DaemonEvent::SystemStatus(sys) => {
+                                    st.brightness_pct = sys.brightness_pct;
+                                    st.ram_used_mb = sys.ram_used_mb;
+                                    st.ram_total_mb = sys.ram_total_mb;
+                                    st.active_slot = sys.active_slot;
+                                    changed = true;
+                                }
+                                DaemonEvent::WidgetUpdated(snap) => {
+                                    st.apply_snapshot(snap);
+                                    changed = true;
+                                }
+                                DaemonEvent::AppsChanged { apps } => {
+                                    st.apply_apps(apps);
+                                    changed = true;
+                                }
+                                // Followed by AppsChanged + Toast from the daemon; nothing extra to do.
+                                DaemonEvent::AppInstalled { .. }
+                                | DaemonEvent::AppUninstalled { .. }
+                                | DaemonEvent::CastUpdated(_)
+                                | DaemonEvent::CastCommand { .. } => {}
+                                DaemonEvent::Toast { message } => {
+                                    ui.set_toast_text(SharedString::from(message));
+                                }
+                                DaemonEvent::Input(input) => {
+                                    drop(st);
+                                    match input {
+                                        InputEvent::DialRotate { delta } => ui.invoke_dial_spin(delta),
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top1,
+                                            kind: PressKind::Short,
+                                        } => {
+                                            let edit_target = {
+                                                let st = state.borrow();
+                                                st.edit_mode.then(|| {
+                                                    st.widgets
+                                                        .get(st.focused_widget_idx)
+                                                        .map(|w| w.instance_id.clone())
+                                                }).flatten()
+                                            };
+                                            if let Some(id) = edit_target {
+                                                ui.invoke_remove_widget(SharedString::from(id));
+                                            } else {
+                                                ui.invoke_launch_dock_app(0);
+                                            }
+                                        }
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top2,
+                                            kind: PressKind::Short,
+                                        } => {
+                                            if state.borrow().edit_mode {
+                                                ui.invoke_open_picker();
+                                            } else {
+                                                ui.invoke_launch_dock_app(1);
+                                            }
+                                        }
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top3,
+                                            kind: PressKind::Short,
+                                        } => {
+                                            let edit_target = {
+                                                let st = state.borrow();
+                                                st.edit_mode.then(|| {
+                                                    st.widgets
+                                                        .get(st.focused_widget_idx)
+                                                        .map(|w| w.instance_id.clone())
+                                                }).flatten()
+                                            };
+                                            if let Some(id) = edit_target {
+                                                ui.invoke_resize_widget(SharedString::from(id));
+                                            } else {
+                                                ui.invoke_launch_dock_app(2);
+                                            }
+                                        }
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top4,
+                                            kind: PressKind::Short,
+                                        } => ui.invoke_launch_dock_app(3),
+                                        InputEvent::Button {
+                                            button: HardwareButton::DialClick,
+                                            kind: PressKind::Short,
+                                        } => ui.invoke_dial_click(),
+                                        InputEvent::Button {
+                                            button: HardwareButton::DialClick,
+                                            kind: PressKind::Double,
+                                        } => {
+                                            ui.invoke_adjust_volume(0);
+                                        }
+                                        InputEvent::Button {
+                                            button: HardwareButton::Back,
+                                            kind: PressKind::Short,
+                                        } => ui.invoke_back_pressed(),
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top5,
+                                            kind: PressKind::Short,
+                                        } => ui.invoke_toggle_cc(),
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top4 | HardwareButton::DialClick,
+                                            kind: PressKind::Long,
+                                        } => ui.invoke_toggle_edit_mode(),
+                                        InputEvent::EmergencyHome => {
+                                            let mut st = state.borrow_mut();
+                                            st.edit_mode = false;
+                                            st.picker_open = false;
+                                            st.moving_instance_id = None;
+                                            ui.set_cc_open(false);
+                                            changed = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    sync_ui(&ui, &state.borrow());
+                }
+            },
+        );
+    }
+
+    // Shared UX state: floating HUD timer, StandBy inactivity counter, and Volume Scrub mode.
+    let hud_ticks = Rc::new(RefCell::new(0u8));
+    let idle_ticks = Rc::new(RefCell::new(0u32));
+    let volume_scrub = Rc::new(RefCell::new(false));
+    let standby_after_ticks: u32 = std::env::var("SUPERBIRD_STANDBY_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(45)
+        .saturating_mul(5); // 200ms per tick
+
+    // Control Center toggle + Brightness, Volume HUD, Page, StandBy & Sleep callbacks
+    {
+        let ui_weak = ui.as_weak();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_toggle_cc(move || {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_cc_open(!ui.get_cc_open());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let hud_ticks = hud_ticks.clone();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_set_brightness(move |pct| {
+            *idle_ticks.borrow_mut() = 0;
+            let clamped = pct.clamp(10, 100) as u8;
+            if let Some(ui) = ui_weak.upgrade() {
+                state.borrow_mut().brightness_pct = clamped;
+                ui.set_brightness_pct(clamped as i32);
+                ui.set_hud_icon(SharedString::from("☀"));
+                ui.set_hud_label(SharedString::from("Brightness"));
+                ui.set_hud_pct(clamped as i32);
+                ui.set_hud_visible(true);
+                *hud_ticks.borrow_mut() = 8;
+                let _ = ipc_tx.send(ShellCommand::SetBrightness { pct: clamped });
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let hud_ticks = hud_ticks.clone();
+        let idle_ticks = idle_ticks.clone();
+        let volume_scrub = volume_scrub.clone();
+        ui.on_adjust_volume(move |delta| {
+            *idle_ticks.borrow_mut() = 0;
+            *volume_scrub.borrow_mut() = true;
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                let next = (st.media.volume_pct as i32 + delta).clamp(0, 100) as u8;
+                st.media.volume_pct = next;
+                ui.set_hud_icon(SharedString::from(if next == 0 { "🔇" } else { "🔊" }));
+                ui.set_hud_label(SharedString::from("Volume"));
+                ui.set_hud_pct(next as i32);
+                ui.set_hud_visible(true);
+                *hud_ticks.borrow_mut() = 8;
+                let _ = ipc_tx.send(ShellCommand::SetVolume { pct: next });
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_set_page(move |page| {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.set_page(page.max(0) as u8);
+                ui.set_focused_index(0);
+                sync_ui(&ui, &st);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_toggle_standby(move || {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_standby_open(!ui.get_standby_open());
+            }
+        });
+    }
+    {
+        let ipc_tx = ipc_tx.clone();
+        ui.on_sleep_display(move || {
+            let _ = ipc_tx.send(ShellCommand::SleepDisplay);
+        });
+    }
+
+    // 200ms UX housekeeping timer: auto-dismiss toast (2.6s), auto-hide HUD (1.6s), and
+    // enter StandBy Night Clock after inactivity.
+    let toast_timer = slint::Timer::default();
+    let last_toast = Rc::new(RefCell::new(String::new()));
+    let toast_ticks = Rc::new(RefCell::new(0u8));
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let last_toast = last_toast.clone();
+        let toast_ticks = toast_ticks.clone();
+        let hud_ticks = hud_ticks.clone();
+        let idle_ticks = idle_ticks.clone();
+        let volume_scrub = volume_scrub.clone();
+        toast_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(200),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+
+                // Toast auto-dismiss
+                let cur = ui.get_toast_text().to_string();
+                if cur.is_empty() {
+                    *last_toast.borrow_mut() = String::new();
+                    *toast_ticks.borrow_mut() = 0;
+                } else if *last_toast.borrow() != cur {
+                    *last_toast.borrow_mut() = cur;
+                    *toast_ticks.borrow_mut() = 0;
+                } else {
+                    let mut ticks = toast_ticks.borrow_mut();
+                    *ticks += 1;
+                    if *ticks >= 13 {
+                        ui.set_toast_text(SharedString::from(""));
+                        *last_toast.borrow_mut() = String::new();
+                        *ticks = 0;
+                    }
+                }
+
+                // Floating Volume/Brightness HUD auto-hide
+                let mut ht = hud_ticks.borrow_mut();
+                if *ht > 0 {
+                    *ht -= 1;
+                    if *ht == 0 {
+                        ui.set_hud_visible(false);
+                        *volume_scrub.borrow_mut() = false;
+                    }
+                }
+
+                // Ambient StandBy Night Clock idle trigger
+                if standby_after_ticks > 0
+                    && !ui.get_standby_open()
+                    && !ui.get_cc_open()
+                    && !state.borrow().edit_mode
+                {
+                    let mut it = idle_ticks.borrow_mut();
+                    *it = it.saturating_add(1);
+                    if *it >= standby_after_ticks {
+                        ui.set_standby_open(true);
+                    }
+                }
+            },
+        );
+    }
+
+    // Toggle Edit Mode
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle_edit_mode(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.edit_mode = !st.edit_mode;
+                st.moving_instance_id = None;
+                st.picker_open = false;
+                ui.set_toast_text(SharedString::from(""));
+                sync_ui(&ui, &st);
+            }
+        });
+    }
+
+    // Open / Close Add Widget Picker
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_open_picker(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.moving_instance_id = None;
+                st.picker_open = true;
+                sync_ui(&ui, &st);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_close_picker(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.picker_open = false;
+                sync_ui(&ui, &st);
+            }
+        });
+    }
+
+    // Add widget from Edit Mode catalog
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_add_catalog_widget(move |catalog_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                if let Some(placed) = st.add_from_catalog(catalog_id.as_str()) {
+                    if let WidgetSource::QuickJs { app_id, widget_id } = &placed.source {
+                        let _ = ipc_tx.send(ShellCommand::AddWidget {
+                            instance_id: placed.instance_id.clone(),
+                            app_id: *app_id,
+                            widget_id: widget_id.clone(),
+                            size: placed.size,
+                        });
+                    }
+                    ui.set_toast_text(SharedString::from(format!(
+                        "Added {} ({})",
+                        st.widget_title(&placed),
+                        placed.size.label()
+                    )));
+                    sync_ui(&ui, &st);
+                } else {
+                    ui.set_toast_text(SharedString::from("No space on 6×2 grid"));
+                }
+            }
+        });
+    }
+
+    // Remove widget
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_remove_widget(move |instance_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                if let Some(removed) = st.remove_widget(instance_id.as_str()) {
+                    if removed.is_quickjs() {
+                        let _ = ipc_tx.send(ShellCommand::RemoveWidget {
+                            instance_id: removed.instance_id,
+                        });
+                    }
+                    sync_ui(&ui, &st);
+                }
+            }
+        });
+    }
+
+    // Start / Cancel / Confirm Move
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_start_move_widget(move |instance_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.picker_open = false;
+                st.moving_instance_id = Some(instance_id.to_string());
+                sync_ui(&ui, &st);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_cancel_move(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.moving_instance_id = None;
+                sync_ui(&ui, &st);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_move_widget_to(move |col, row| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                if let Some(id) = st.moving_instance_id.clone() {
+                    if st.move_widget(&id, col as u8, row as u8) {
+                        st.moving_instance_id = None;
+                    }
+                    sync_ui(&ui, &st);
+                }
+            }
+        });
+    }
+
+    // Resize widget (cycles to next supported size that fits & notifies superbirdd)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_resize_widget(move |instance_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                if let Some(new_size) = st.cycle_resize(instance_id.as_str()) {
+                    let is_qjs = st
+                        .widgets
+                        .iter()
+                        .find(|w| w.instance_id == instance_id.as_str())
+                        .is_some_and(|w| w.is_quickjs());
+                    if is_qjs {
+                        let _ = ipc_tx.send(ShellCommand::ResizeWidget {
+                            instance_id: instance_id.to_string(),
+                            size: new_size,
+                        });
+                    }
+                    ui.set_toast_text(SharedString::from(format!(
+                        "Resized to {}",
+                        new_size.label()
+                    )));
+                    sync_ui(&ui, &st);
+                }
+            }
+        });
+    }
+
+    // Widget interactive primitive action (Toggle / Button)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_widget_action(move |instance_id, action| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                dispatch_action(&ui, &mut st, &ipc_tx, instance_id.as_str(), action.as_str());
+            }
+        });
+    }
+
+    // Card-level tap in Normal Mode
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_widget_clicked(move |instance_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                if let Some(idx) = st
+                    .widgets
+                    .iter()
+                    .position(|w| w.instance_id == instance_id.as_str())
+                {
+                    st.focused_widget_idx = idx;
+                    ui.set_focused_index(idx as i32);
+                    if let WidgetSource::Builtin { builtin } = st.widgets[idx].source {
+                        if let Some(act) = builtin.primary_action() {
+                            dispatch_action(&ui, &mut st, &ipc_tx, instance_id.as_str(), act);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Rotary Dial spin (context-aware across StandBy, Volume Scrub, Control Center, Picker, Move, Edit, and Multi-Page Normal Mode)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let idle_ticks = idle_ticks.clone();
+        let volume_scrub = volume_scrub.clone();
+        ui.on_dial_spin(move |delta| {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_standby_open() {
+                    ui.set_standby_open(false);
+                    return;
+                }
+                if *volume_scrub.borrow() {
+                    ui.invoke_adjust_volume(delta * 4);
+                    return;
+                }
+                // 1. Control Center open -> smooth brightness scrub in 5% increments
+                if ui.get_cc_open() {
+                    let next = (ui.get_brightness_pct() + delta * 5).clamp(10, 100);
+                    ui.invoke_set_brightness(next);
+                    return;
+                }
+
+                let mut st = state.borrow_mut();
+                // 2. Add Widget Picker open -> scroll through catalog items
+                if st.picker_open {
+                    let count = st.catalog().len() as i32;
+                    if count > 0 {
+                        let next = (ui.get_picker_focus_index() + delta).rem_euclid(count);
+                        ui.set_picker_focus_index(next);
+                    }
+                    return;
+                }
+
+                // 3. Edit Mode -> step moving widget across 6x2 grid OR focus widgets on active page
+                if st.edit_mode {
+                    if let Some(moving_id) = st.moving_instance_id.clone() {
+                        if st.step_move_widget(&moving_id, delta) {
+                            sync_ui(&ui, &st);
+                        }
+                        return;
+                    }
+                    let count = st.page_widgets().len() as i32;
+                    if count > 0 {
+                        let next = (ui.get_focused_index() + delta).rem_euclid(count);
+                        ui.set_focused_index(next);
+                        st.focused_widget_idx = next as usize;
+                    }
+                    return;
+                }
+
+                // 4. Normal Mode -> cycle focus across current page's widgets + dock;
+                //    spinning past the end/start smoothly flips between Page 1 and Page 2!
+                let page_count = st.page_widgets().len() as i32;
+                let total = page_count + DOCK_SLOTS;
+                if total > 0 {
+                    let raw = ui.get_focused_index() + delta;
+                    if raw >= total {
+                        let next_page = (st.active_page + 1) % state::NUM_PAGES;
+                        st.set_page(next_page);
+                        ui.set_focused_index(0);
+                        sync_ui(&ui, &st);
+                    } else if raw < 0 {
+                        let prev_page = (st.active_page + state::NUM_PAGES - 1) % state::NUM_PAGES;
+                        st.set_page(prev_page);
+                        let new_total = st.page_widgets().len() as i32 + DOCK_SLOTS;
+                        ui.set_focused_index((new_total - 1).max(0));
+                        sync_ui(&ui, &st);
+                    } else {
+                        ui.set_focused_index(raw);
+                        if raw < page_count {
+                            st.focused_widget_idx = raw as usize;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Rotary Dial click (context-aware across StandBy, Control Center, Picker, Edit Mode, and Normal Mode)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let idle_ticks = idle_ticks.clone();
+        let volume_scrub = volume_scrub.clone();
+        ui.on_dial_click(move || {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_standby_open() {
+                    ui.set_standby_open(false);
+                    return;
+                }
+                if *volume_scrub.borrow() {
+                    *volume_scrub.borrow_mut() = false;
+                    ui.set_hud_visible(false);
+                    return;
+                }
+                if ui.get_cc_open() {
+                    ui.set_cc_open(false);
+                    return;
+                }
+
+                let mut st = state.borrow_mut();
+                if st.picker_open {
+                    let idx = ui.get_picker_focus_index().max(0) as usize;
+                    if let Some(entry) = st.catalog().get(idx).cloned() {
+                        drop(st);
+                        ui.invoke_add_catalog_widget(SharedString::from(entry.catalog_id));
+                    }
+                    return;
+                }
+
+                if st.edit_mode {
+                    if st.moving_instance_id.is_some() {
+                        st.moving_instance_id = None;
+                        sync_ui(&ui, &st);
+                    } else if let Some(w) = st.page_widgets().get(st.focused_widget_idx).copied().cloned() {
+                        st.moving_instance_id = Some(w.instance_id);
+                        sync_ui(&ui, &st);
+                    }
+                    return;
+                }
+                let idx = ui.get_focused_index() as usize;
+                let page_ws: Vec<state::PlacedWidget> =
+                    st.page_widgets().into_iter().cloned().collect();
+                if let Some(w) = page_ws.get(idx).cloned() {
+                    if let WidgetSource::Builtin { builtin } = w.source {
+                        if let Some(act) = builtin.primary_action() {
+                            dispatch_action(&ui, &mut st, &ipc_tx, &w.instance_id, act);
+                        }
+                    } else {
+                        // Trigger the first interactive action on a QuickJS widget when clicked via dial.
+                        let tree = st.render_tree(&w, ui.get_clock_text().as_str(), "");
+                        let (cw, ch) = grid::content_px(w.size);
+                        if let Some(prim) = tree_layout::layout(&tree, cw, ch)
+                            .into_iter()
+                            .find(|p| !p.action.is_empty())
+                        {
+                            dispatch_action(&ui, &mut st, &ipc_tx, &w.instance_id, &prim.action);
+                        }
+                    }
+                } else {
+                    let dock_idx = (idx - page_ws.len()) as i32;
+                    drop(st);
+                    ui.invoke_launch_dock_app(dock_idx);
+                }
+            }
+        });
+    }
+
+    // Back / Escape button
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_back_pressed(move || {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_standby_open() {
+                    ui.set_standby_open(false);
+                    return;
+                }
+                if ui.get_cc_open() {
+                    ui.set_cc_open(false);
+                    return;
+                }
+                let mut st = state.borrow_mut();
+                if st.picker_open {
+                    st.picker_open = false;
+                    sync_ui(&ui, &st);
+                } else if st.moving_instance_id.is_some() {
+                    st.moving_instance_id = None;
+                    sync_ui(&ui, &st);
+                } else if st.edit_mode {
+                    st.edit_mode = false;
+                    sync_ui(&ui, &st);
+                }
+            }
+        });
+    }
+
+    // Dock app launcher (maps slots 0..4 to pinned first-party UUIDs with fallback to installed order)
+    {
+        const PINNED_DOCK_IDS: [&str; 5] = [
+            "019a4f12-8b3c-7000-8000-000000000010", // Spotify
+            "019a4f12-8b3c-7000-8000-000000000001", // Home Assistant
+            "019a4f12-8b3c-7000-8000-000000000002", // Weather
+            "019a4f12-8b3c-7000-8000-000000000003", // Calendar
+            "019a4f12-8b3c-7000-8000-000000000004", // Settings
+        ];
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_launch_dock_app(move |idx| {
+            info!(dock_slot = idx, "Requested dock app launch via superbirdd IPC");
+            let st = state.borrow();
+            let pinned_id = PINNED_DOCK_IDS
+                .get(idx as usize)
+                .and_then(|raw| uuid::Uuid::parse_str(raw).ok());
+            let target = pinned_id
+                .and_then(|id| st.apps.iter().find(|a| a.id == id))
+                .or_else(|| st.apps.get(idx as usize));
+            if let Some(app) = target {
+                let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id: app.id });
+            }
+        });
+    }
+
+    ui.run()?;
+    Ok(())
+}
