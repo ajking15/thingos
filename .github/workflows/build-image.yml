@@ -81,14 +81,18 @@ jobs:
         env:
           TARGET: ${{ inputs.target || 'thingos-prod-image' }}
         run: |
-          docker run --rm -u root \
-            -e USER_ID=1000 -e GROUP_ID=1000 \
-            -e KAS_WORK_DIR=/work \
-            -v "${{ github.workspace }}:/repo" \
-            -v /tmp/yocto-work:/work \
-            -w /work \
-            ghcr.io/siemens/kas/kas:4.7 \
-            kas build /repo/image/kas/thingos.yml --target "${TARGET}"
+          run_kas() {
+            docker run --rm -u root \
+              -e USER_ID=1000 -e GROUP_ID=1000 \
+              -e KAS_WORK_DIR=/work \
+              -v "${{ github.workspace }}:/repo" \
+              -v /tmp/yocto-work:/work \
+              -w /work \
+              ghcr.io/siemens/kas/kas:4.7 \
+              kas build /repo/image/kas/thingos.yml --target "${TARGET}"
+          }
+          # Retry once on transient sstate.bridgething.com setscene fetch misses.
+          run_kas || run_kas
 
       - name: Print BitBake failure logs on error
         if: failure()
