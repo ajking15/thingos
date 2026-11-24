@@ -32,8 +32,8 @@ do_install() {
     install -m 0755 ${UNPACKDIR}/superbird-webview ${D}${bindir}/superbird-webview
     install -m 0755 ${UNPACKDIR}/superbird-surface-ctl ${D}${bindir}/superbird-surface-ctl
 
-    install -d ${D}${sysconfdir}/superbird
-    install -m 0644 ${UNPACKDIR}/weston.ini ${D}${sysconfdir}/superbird/weston.ini
+    install -d ${D}${sysconfdir}/thingos
+    install -m 0644 ${UNPACKDIR}/weston.ini ${D}${sysconfdir}/thingos/weston.ini
 
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${UNPACKDIR}/superbirdd.service ${D}${systemd_system_unitdir}/superbirdd.service
@@ -44,6 +44,6 @@ do_install() {
 FILES:${PN} += " \
     ${bindir}/superbird-webview \
     ${bindir}/superbird-surface-ctl \
-    ${sysconfdir}/superbird/weston.ini \
+    ${sysconfdir}/thingos/weston.ini \
     ${systemd_system_unitdir}/*.service \
 "

@@ -11,7 +11,7 @@ Environment=XDG_RUNTIME_DIR=/run/superbird
 Environment=MESA_LOADER_DRIVER_OVERRIDE=panfrost
 ExecStartPre=/bin/mkdir -p /run/superbird
 ExecStartPre=/bin/chmod 0700 /run/superbird
-ExecStart=/usr/bin/weston --config=/etc/superbird/weston.ini --socket=wayland-0
+ExecStart=/usr/bin/weston --config=/etc/thingos/weston.ini --socket=wayland-0
 Restart=always
 RestartSec=1
 
