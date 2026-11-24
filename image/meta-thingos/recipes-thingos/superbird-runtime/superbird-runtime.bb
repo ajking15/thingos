@@ -24,6 +24,7 @@ RDEPENDS:${PN} = " \
     weston \
     chromium-ozone-wayland \
     systemd \
+    systemd-thingos-config \
 "
 
 do_install() {

@@ -93,11 +93,12 @@ jobs:
       - name: Print BitBake failure logs on error
         if: failure()
         run: |
-          for f in /tmp/yocto-work/build/tmp/work/superbird-poky-linux/thingos-prod-image/*/temp/log.do_*; do
-            [ -f "$f" ] || continue
-            echo "=== $f ==="
-            tail -60 "$f"
-          done
+          df -h /
+          LOG="/tmp/yocto-work/build/tmp/work/superbird-poky-linux/thingos-prod-image/1.0/temp/log.do_rootfs"
+          if [ -f "$LOG" ]; then
+            echo "=== Matching errors in log.do_rootfs ==="
+            grep -n -C 6 -E "Collected errors|ERROR:|postinst|clash|cannot|No space|failed|Unable to" "$LOG" | tail -120 || true
+          fi
 
       - name: Collect Terbium flashthing zip and deploy artifacts
         run: |
