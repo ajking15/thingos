@@ -1,7 +1,7 @@
 [Unit]
 Description=ThingOS System Daemon (superbirdd)
-After=network-online.target bluetooth.service
-Wants=network-online.target
+After=local-fs.target bluetooth.service
+Wants=bluetooth.service
 
 [Service]
 Type=simple
@@ -11,12 +11,12 @@ Environment=RUST_LOG=superbirdd=info
 Environment=SUPERBIRD_ADDR=0.0.0.0:8891
 Environment=SUPERBIRD_APP_ADDR=127.0.0.1:8892
 Environment=SUPERBIRD_APP_BASE_URL=http://127.0.0.1:8892
-Environment=SUPERBIRD_APPS_DIR=/data/apps
+Environment=SUPERBIRD_APPS_DIR=/var/lib/thingos/apps
 Environment=SUPERBIRD_WEBVIEW_BIN=/usr/bin/superbird-webview
 Environment=SUPERBIRD_SURFACE_CTL=/usr/bin/superbird-surface-ctl
 Environment=XDG_RUNTIME_DIR=/run/superbird
 Environment=WAYLAND_DISPLAY=wayland-0
-ExecStartPre=/bin/mkdir -p /data/apps /run/superbird
+ExecStartPre=/bin/mkdir -p /var/lib/thingos/apps /run/superbird
 ExecStart=/usr/bin/superbirdd
 Restart=always
 RestartSec=1

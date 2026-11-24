@@ -14,7 +14,8 @@ Environment=MESA_LOADER_DRIVER_OVERRIDE=panfrost
 Environment=SLINT_BACKEND=winit-femtovg
 Environment=SLINT_FULLSCREEN=1
 Environment=SUPERBIRD_ADDR=127.0.0.1:8891
-Environment=SUPERBIRD_STATE_FILE=/data/homescreen.json
+Environment=SUPERBIRD_STATE_FILE=/var/lib/thingos/homescreen.json
+ExecStartPre=/bin/mkdir -p /var/lib/thingos
 ExecStart=/usr/bin/superbird-shell
 Restart=always
 RestartSec=1
