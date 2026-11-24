@@ -12,8 +12,14 @@ on:
           - thingos-prod-image
           - thingos-dev-image
   push:
+    branches:
+      - main
     tags:
       - "v*"
+
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-binaries-and-apps:
