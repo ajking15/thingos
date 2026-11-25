@@ -22,11 +22,32 @@ backlight control, evdev button FSM and OTA plumbing exist in the daemon.
 | D2 | Prod image installs `chromium-ozone-wayland`, not `cog`/`wpewebkit`; webview falls back to single-process Chromium inside a 240 MB cap | `thingos-prod-image.bb`, `superbird-runtime.bb` | Full-screen apps will OOM or be very slow |
 | D3 | Prod image does not install the `superbirdd`/`superbird-shell` packages; it copies Ubuntu-cross-compiled binaries in `ROOTFS_POSTPROCESS`, and silently skips them if missing | `thingos-prod-image.bb`, `build-image.yml` | glibc/ABI mismatch risk; an image can ship with no shell |
 | D4 | Hardware keys reach the shell twice: once from `superbirdd` evdev over IPC, once from Weston/libinput as keyboard events (`1`–`4`, Enter, Esc) handled by the shell's `FocusScope` | `evdev.rs`, `main.slint` | Every button press can fire twice on device |
-| D5 | No Wi-Fi backend: `wpa-supplicant` and `wireless-regdb` are in `BAD_RECOMMENDATIONS`; `wifi_connected: true` is hardcoded; the Settings app only saves SSID into app config | `thingos-prod-image.bb`, `daemon/src/state.rs:592` | Device cannot get online after flashing |
+| D5 | **No Wi-Fi radio on the board** (see Hardware inventory), yet the daemon hardcodes `wifi_connected: true` and the Settings app asks for an SSID | `daemon/src/state.rs:592`, `packages/apps/settings` | No path to the internet is designed yet; Wi-Fi UI is misleading |
 | D6 | Prod image has empty root password, root SSH, serial autologin; daemon binds `0.0.0.0:8891` with no install token by default | `thingos-prod-image.bb`, `superbirdd.service` | Anyone on the network/USB can install apps or get root |
 | D7 | No `.swu` is produced (no sw-description / swupdate image recipe); signing is off | `image/meta-thingos` | A/B OTA path cannot be exercised |
 | D8 | `yocto-superbird` pinned to `main` | `image/kas/thingos.yml` | Builds are not reproducible |
-| D9 | `kernel-modules` excluded by `BAD_RECOMMENDATIONS` | `thingos-prod-image.bb` | Wi-Fi/BT drivers may be missing if built as modules |
+| D9 | `kernel-modules` excluded by `BAD_RECOMMENDATIONS` | `thingos-prod-image.bb` | Only matters for drivers built as modules (e.g. BT PAN/`bnep`, USB host add-ons); upstream builds the board drivers in |
+
+D1, D3 (fail-loud part), D4 and D8, plus a broken dev image (not a `core-image`, removed
+`debug-tweaks` feature, `cog`/`wpewebkit` that no layer provides), are addressed on branch
+`claude/image-bringup`. That branch has not been built yet.
+
+## Hardware inventory (from meta-superbird's `meson-g12a-superbird.dts`)
+
+| Part | Detail | Use in ThingOS |
+|---|---|---|
+| Display | 480×800 MIPI DSI panel, rotated to 800×480, PWM backlight | Shell; `display.rs` backlight |
+| Touch | TLSC6x capacitive controller (i2c0 @ 0x2e) | Goes through Weston to Slint `TouchArea`s |
+| Buttons | `gpio-keys-polled`: Preset 1–4 (`KEY_1`–`KEY_4`), "Mute" (`KEY_M`, our Top 5), Back (`KEY_ESC`), wheel click (`KEY_ENTER`) | `superbirdd` evdev FSM only |
+| Dial | `rotary-encoder` named `rotary`, `REL_HWHEEL` | `superbirdd` evdev FSM only |
+| Bluetooth | BCM20703A2 on uart_A (**Bluetooth only**) | AVRCP media, phone tethering (PAN) |
+| Wi-Fi | **None.** Upstream documents USB Wi-Fi dongles in USB host mode only | Not a v1 connectivity path |
+| Microphones | 4 digital PDM mics | Optional voice (Phase 5) |
+| Speaker | None | No local audio playback |
+| Ambient light | TMD2772 (i2c2 @ 0x39) | Auto-brightness (Phase 5) |
+| Accelerometer | Present | Orientation / wake-on-pickup (Phase 5) |
+| MFi coprocessor | Apple auth chip (i2c3) | iAP2 with iPhones |
+| USB | Gadget (CDC-NCM, `superbird.local`); host mode via `superbird-usb-role` | Dev link, onboarding, sideloading |
 
 **UI gaps vs the prototype** (from the side-by-side screenshot):
 
@@ -44,8 +65,8 @@ backlight control, evdev button FSM and OTA plumbing exist in the daemon.
 ## Open decisions (need an owner answer before the phase that uses them)
 
 1. **Technical document**: export the Google Doc to `docs/` so it can be checked against this plan. *(Blocks: final scope sign-off.)*
-2. **Hardware inventory, confirmed on a real unit**: touch panel (yes/no, driver), microphones, speaker (if any), ambient light sensor, Wi-Fi/BT chip and firmware. *(Blocks: Phase 1 items 1.6–1.8, Phase 5.)*
-3. **Web runtime**: WPE WebKit (`cog`) only, or keep Chromium as fallback? Recommendation: WPE only in prod; Chromium does not fit 240 MB. *(Blocks: 1.3.)*
+2. **Connectivity model** (the board has no Wi-Fi): Bluetooth PAN tethering from the paired phone for internet, USB-NCM to a computer, or both? Recommendation: BT PAN as the default, USB-NCM for setup/dev. *(Blocks: 1.6, 3.1.)* The hardware inventory above is from the device tree; still confirm touch and sensors on a real unit.
+3. **Web runtime**: WPE WebKit (`cog`) or Chromium? No layer in the current build provides WPE (upstream ships `meta-chromium` with a cached cast-shell Chromium), so WPE means adding `meta-webkit` and building WebKit from source, likely beyond the 180-minute CI job. Chromium is cached but risks the 240 MB app cap. Decide after measuring Chromium RSS on device (Phase 4). *(Blocks: 1.3.)*
 4. **Third-party trust model**: open sideloading with a pairing token, or signed apps only? *(Blocks: Phase 6.)*
 5. **Data providers**: weather source, calendar source (ICS / CalDAV / Google), Spotify client ID ownership. *(Blocks: Phase 3.)*
 6. **Wallpaper assets**: licensed images we own; do not ship Apple aerials. *(Blocks: 2.3.)*
@@ -64,12 +85,12 @@ Goal: flash a unit, boot to the shell, every hardware control works exactly once
 | 1.3 | Add `meta-webkit` to kas; install `cog` + `wpewebkit` in prod; drop `chromium-ozone-wayland` | M |
 | 1.4 | Fix double input: add a udev rule tagging the gpio-keys / rotary devices `LIBINPUT_IGNORE_DEVICE=1` so Weston ignores them (daemon stays the single source), and compile the shell's keyboard shortcuts in only for host dev (`cfg(debug_assertions)` or an env flag) | S |
 | 1.5 | Verify display on device: connector name (`DSI-1`), rotation, Panfrost EGL in Weston, Slint `winit-femtovg` on GL. Fallback if femtovg is slow: `winit-skia` or `linuxkms` | M |
-| 1.6 | Wi-Fi: ship `iwd` (lighter than wpa_supplicant), remove it from `BAD_RECOMMENDATIONS`, add regdb + firmware; add daemon endpoints `GET/POST /api/wifi/*` over iwd D-Bus; report real `wifi_connected` / SSID / RSSI in `SystemStatus` | M |
-| 1.7 | Confirm Wi-Fi/BT/touch drivers are built in or installed (revisit `kernel-modules` exclusion) | S |
-| 1.8 | Touch: if the panel has touch, verify libinput delivers it to Weston and Slint `TouchArea`s work; otherwise remove touch-only affordances | S |
+| 1.6 | **Connectivity (no Wi-Fi):** Bluetooth PAN client to the paired phone's hotspot via BlueZ `org.bluez.Network1` (+ `bnep` and DHCP), with USB-NCM as the alternative. Replace the hardcoded `wifi_connected` with a real `network` status (`bt_pan` / `usb` / `offline`) in `SystemStatus`; remove the Wi-Fi fields from the Settings app | M |
+| 1.7 | Confirm BT (BCM20703A2 firmware), `bnep`, touch and the ALS drivers are built in or installed (revisit `kernel-modules` exclusion) | S |
+| 1.8 | Touch: verify TLSC6x events reach Weston and Slint `TouchArea`s on device | S |
 | 1.9 | Boot-time budget: measure power-on to interactive shell; target ≤ 15 s cold | S |
 
-**Done when:** a freshly flashed unit boots to the shell, buttons 1–5 / dial / back fire once each, the dial scrolls focus, Wi-Fi connects from Settings, and `GET /api/health` reports real memory numbers.
+**Done when:** a freshly flashed unit boots to the shell, buttons 1–5 / dial / back fire once each, the dial scrolls focus, the device gets online through the paired phone, and `GET /api/health` reports real memory numbers.
 
 ## Phase 2: Visual parity with the prototype (shell)
 
@@ -94,7 +115,7 @@ Goal: the device looks like the prototype render.
 
 | Task | Change | Size |
 |---|---|---|
-| 3.1 | **First-boot onboarding.** The device has no keyboard: show a QR code that opens a setup page served by the daemon (over USB-NCM or a temporary AP) for Wi-Fi, timezone, location, Spotify login | L |
+| 3.1 | **First-boot onboarding.** No keyboard and no Wi-Fi: pair the phone over Bluetooth, enable PAN tethering, then show a QR code that opens a setup page served by the daemon (reachable over the tether or USB-NCM) for timezone, location and Spotify login | L |
 | 3.2 | Weather: daemon-side fetch + cache from the chosen provider using configured location; built-in widget reads it | M |
 | 3.3 | Calendar: next-event line in the clock widget, agenda widget from the chosen source | M |
 | 3.4 | Spotify: PKCE login via the QR flow; Now Playing from Web API when online, AVRCP when only BT is available | M |
@@ -120,11 +141,11 @@ Tasks: add a `just perf` script that collects these over SSH; run a soak test (2
 
 ## Phase 5: Hardware features beyond buttons
 
-Only after the inventory (decision 2) is confirmed:
-
 - **Backlight / auto-dim / sleep**: implemented in `display.rs`; verify sysfs path and curve on device.
-- **Ambient light sensor** (if present): auto-brightness via IIO.
-- **Microphones** (if present): push-to-talk on long-press of a button; out of scope for v1 unless the tech doc requires voice.
+- **Ambient light sensor (TMD2772)**: auto-brightness via IIO, feeding `display.rs`.
+- **Accelerometer**: wake on pickup; optional orientation hints.
+- **Microphones (4× PDM)**: push-to-talk on long-press of a button; out of scope for v1 unless the tech doc requires voice. There is no speaker, so voice replies must be on screen.
+- **MFi chip**: iAP2 accessory auth for richer iPhone integration than AVRCP.
 - **USB gadget**: already used for dev (NCM); reuse for onboarding (3.1) and app sideloading.
 
 ## Phase 6: Third-party platform and production hardening
@@ -152,4 +173,4 @@ Only after the inventory (decision 2) is confirmed:
 2. `fix(image): use thingos distro, pin yocto-superbird, build shell/daemon from recipes` (1.1, 1.2).
 3. `fix(input): single input path on device` (1.4).
 4. `feat(image): WPE WebKit runtime in prod, drop Chromium` (1.3).
-5. `feat(daemon): iwd Wi-Fi backend + real SystemStatus` (1.6).
+5. `feat(daemon): Bluetooth PAN connectivity + real network status` (1.6).
