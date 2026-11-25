@@ -10,6 +10,7 @@ SRC_URI = " \
     file://superbird-compositor.service \
     file://superbird-shell.service \
     file://62-thingos-input.rules \
+    file://80-thingos-bnep.network \
 "
 
 inherit systemd
@@ -43,6 +44,9 @@ do_install() {
 
     install -d ${D}${sysconfdir}/udev/rules.d
     install -m 0644 ${UNPACKDIR}/62-thingos-input.rules ${D}${sysconfdir}/udev/rules.d/62-thingos-input.rules
+
+    install -d ${D}${systemd_unitdir}/network
+    install -m 0644 ${UNPACKDIR}/80-thingos-bnep.network ${D}${systemd_unitdir}/network/80-thingos-bnep.network
 }
 
 FILES:${PN} += " \
@@ -50,5 +54,6 @@ FILES:${PN} += " \
     ${bindir}/superbird-surface-ctl \
     ${sysconfdir}/thingos/weston.ini \
     ${sysconfdir}/udev/rules.d/62-thingos-input.rules \
+    ${systemd_unitdir}/network/80-thingos-bnep.network \
     ${systemd_system_unitdir}/*.service \
 "
