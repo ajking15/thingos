@@ -415,6 +415,12 @@ async fn dev_input(
             "dev input injection is disabled (set SUPERBIRD_DEV_INPUT=1)",
         ));
     }
+    // Like real hardware input: wake the display (and reset its idle timer) first.
+    if state.display.wake().await {
+        let pct = state.display.status().await.current_brightness_pct;
+        state.inner.lock().await.brightness_pct = pct;
+        state.emit(DaemonEvent::SystemStatus(state.system_status().await));
+    }
     state.emit(DaemonEvent::Input(event));
     Ok(Json(json!({ "ok": true })))
 }

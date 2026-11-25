@@ -170,23 +170,106 @@ component SbIcon inherits Image {
         : @image-url("icons/dot.svg");
 }
 
+// Current wallpaper and its frosted copy, set from Rust (crates/shell/src/wallpaper.rs).
+// Two layers (a/b) crossfade when the wallpaper changes.
+export global Backdrop {
+    in-out property <image> image-a;
+    in-out property <image> image-b;
+    in-out property <image> frosted-a;
+    in-out property <image> frosted-b;
+    in-out property <bool> show-b: false;
+}
+
+// Frosted-glass fill: draws the slice of the blurred wallpaper that sits behind this
+// element (via absolute-position), then a tint. Cheap stand-in for a live backdrop blur.
+// Place it as the first child, inset 1px so the parent's border stays visible.
+component GlassFill inherits Rectangle {
+    in property <color> tint: #161b2673;
+    // Square layer matching any overlay that covers this element's surroundings (e.g. the
+    // dim behind the Control Center), so the fill's square corners blend in.
+    in property <color> under: transparent;
+    // Region of the 200x120 frosted image (1/4 of the 800x480 screen) behind this element.
+    property <int> src-x: clamp(floor(root.absolute-position.x / 4px), 0, 199);
+    property <int> src-y: clamp(floor(root.absolute-position.y / 4px), 0, 119);
+    property <int> src-w: clamp(ceil(root.width / 4px), 1, 200 - src-x);
+    property <int> src-h: clamp(ceil(root.height / 4px), 1, 120 - src-y);
+    // No `clip`: the images are sized exactly to this element, so nothing overflows, and a
+    // rounded clip would make the renderer draw every glass element through an offscreen
+    // layer. The tint carries the corner radius; the frosted copy has the scrim baked in,
+    // so its square corners match the wallpaper around them.
+
+    Image {
+        width: root.width;
+        height: root.height;
+        source: Backdrop.frosted-a;
+        source-clip-x: root.src-x;
+        source-clip-y: root.src-y;
+        source-clip-width: root.src-w;
+        source-clip-height: root.src-h;
+        image-fit: fill;
+    }
+    Image {
+        width: root.width;
+        height: root.height;
+        source: Backdrop.frosted-b;
+        source-clip-x: root.src-x;
+        source-clip-y: root.src-y;
+        source-clip-width: root.src-w;
+        source-clip-height: root.src-h;
+        image-fit: fill;
+        opacity: Backdrop.show-b ? 1.0 : 0.0;
+        animate opacity { duration: 1100ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        background: root.under;
+    }
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        background: root.tint;
+        animate background { duration: 150ms; easing: ease-out; }
+    }
+}
+
 component GlassCard inherits Rectangle {
     in property <bool> focused: false;
     in property <bool> edit_mode: false;
     in property <bool> is_moving: false;
 
     border-radius: 22px;
-    background: is_moving ? #1e293bee : focused ? #1d2638cc : #161b26aa;
-    border-width: is_moving ? 2.5px : focused ? 2.5px : edit_mode ? 1.5px : 1px;
-    border-color: is_moving ? #38bdf8 : focused ? #ffffffeb : edit_mode ? #38bdf888 : #ffffff33;
+    background: transparent;
+    drop-shadow-blur: focused ? 24px : 14px;
+    drop-shadow-offset-y: focused ? 10px : 6px;
+    drop-shadow-color: #00000059;
 
     animate x { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate width { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate height { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate background { duration: 150ms; easing: ease-out; }
-    animate border-color { duration: 150ms; easing: ease-out; }
-    animate border-width { duration: 150ms; easing: ease-out; }
+
+    GlassFill {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        tint: is_moving ? #1e293bd9 : focused ? #2a3244a6 : #161b2673;
+    }
+
+    @children
+
+    // Border drawn above the content so the glass fill never covers it.
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        background: transparent;
+        border-width: is_moving ? 2.5px : focused ? 3px : edit_mode ? 1.5px : 1px;
+        border-color: is_moving ? #38bdf8 : focused ? #ffffffeb : edit_mode ? #38bdf888 : #ffffff29;
+        animate border-color { duration: 150ms; easing: ease-out; }
+        animate border-width { duration: 150ms; easing: ease-out; }
+    }
 }
 
 component WidgetTreeView inherits Rectangle {
@@ -448,6 +531,29 @@ export component SuperbirdShell inherits Window {
     callback launch_library_app(int);
     callback cc_activate(int);
     callback free_ram();
+    callback next_wallpaper();
+
+    // Wallpaper (two layers crossfade) + legibility scrim
+    Image {
+        width: 800px;
+        height: 480px;
+        source: Backdrop.image-a;
+        image-fit: cover;
+    }
+    Image {
+        width: 800px;
+        height: 480px;
+        source: Backdrop.image-b;
+        image-fit: cover;
+        opacity: Backdrop.show-b ? 1.0 : 0.0;
+        animate opacity { duration: 1100ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        width: 800px;
+        height: 480px;
+        // Keep in sync with wallpaper::scrim_alpha (baked into the frosted copy).
+        background: @linear-gradient(180deg, #00000038 0%, #0000000f 45%, #00000057 100%);
+    }
 
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
@@ -486,6 +592,7 @@ export component SuperbirdShell inherits Window {
             if (event.text == "4") { root.launch_dock_app(3); return accept; }
             if (event.text == "5") { root.toggle_cc(); return accept; }
             if (event.text == "s" || event.text == "S") { root.toggle_standby(); return accept; }
+            if (event.text == "w" || event.text == "W") { root.next_wallpaper(); return accept; }
             if (event.text == "d" || event.text == "D") {
                 if (root.library_open) { root.close_library(); } else { root.open_library(); }
                 return accept;
@@ -514,7 +621,15 @@ export component SuperbirdShell inherits Window {
             width: badge-row.preferred-width + 24px;
             height: 30px;
             border-radius: 15px;
-            background: #0f121a6b;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #0f121a59;
+            }
             border-width: 1px;
             border-color: #ffffff1f;
 
@@ -588,7 +703,15 @@ export component SuperbirdShell inherits Window {
             width: 76px;
             height: 30px;
             border-radius: 15px;
-            background: root.edit_mode ? #10b981dd : #161b26cc;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: root.edit_mode ? #10b981dd : #161b2673;
+            }
             border-width: 1px;
             border-color: root.edit_mode ? #6ee7b7 : #ffffff33;
 
@@ -614,7 +737,15 @@ export component SuperbirdShell inherits Window {
             width: 190px;
             height: 30px;
             border-radius: 15px;
-            background: #161b26cc;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #161b2673;
+            }
             border-width: 1px;
             border-color: #ffffff33;
 
@@ -923,7 +1054,15 @@ export component SuperbirdShell inherits Window {
         width: 5 * 52px + 4 * 14px + 2 * 12px;
         height: 76px;
         border-radius: 26px;
-        background: #161b26cc;
+        background: transparent;
+        GlassFill {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: max(0px, parent.border-radius - 1px);
+            tint: #161b2666;
+        }
         border-width: 1px;
         border-color: #ffffff33;
         opacity: root.edit_mode ? 0.38 : 1.0;
@@ -996,7 +1135,13 @@ export component SuperbirdShell inherits Window {
         y: root.library_open ? 0px : 480px;
         width: 800px;
         height: 480px;
-        background: #0c0f16; // opaque: no backdrop blur on device (see Phase 2.4)
+        background: transparent;
+        // Frosted wallpaper behind the drawer (no live blur on device)
+        GlassFill {
+            width: parent.width;
+            height: parent.height;
+            tint: #0c0f16d1;
+        }
         animate y { duration: 300ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
         if root.library_open: TouchArea {}
@@ -1139,7 +1284,16 @@ export component SuperbirdShell inherits Window {
             width: 370px;
             height: 452px;
             border-radius: 24px;
-            background: #121621f5;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #121621d9;
+                under: #02061799;
+            }
             border-width: 1px;
             border-color: #ffffff33;
             animate x { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
@@ -1280,7 +1434,16 @@ export component SuperbirdShell inherits Window {
             width: 300px;
             height: 452px;
             border-radius: 24px;
-            background: #121621f2;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #121621d9;
+                under: #02061780;
+            }
             border-width: 1px;
             border-color: #ffffff33;
             animate x { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
@@ -1304,9 +1467,9 @@ export component SuperbirdShell inherits Window {
                 property <bool> focused: root.cc_open && root.cc_focus == i;
                 property <bool> adjusting: focused && root.cc_adjusting;
                 x: 14px;
-                y: 50px + i * 74px;
+                y: 48px + i * 66px;
                 width: 272px;
-                height: 64px;
+                height: 58px;
                 border-radius: 16px;
                 background: adjusting ? #0c4a6ecc : #ffffff12;
                 border-width: focused ? 2px : 1px;
@@ -1332,7 +1495,7 @@ export component SuperbirdShell inherits Window {
                 }
                 Rectangle {
                     x: 12px;
-                    y: 40px;
+                    y: 36px;
                     width: parent.width - 24px;
                     height: 10px;
                     border-radius: 5px;
@@ -1353,25 +1516,27 @@ export component SuperbirdShell inherits Window {
                 }
             }
 
-            // Rows 2-5: actions (2 x 2 grid)
+            // Rows 2-7: actions (2 x 3 grid)
             for action[j] in [
-                { icon: "grid", label: root.edit_mode ? "Done Editing" : "Edit Home", enabled: true },
+                { icon: "move", label: root.edit_mode ? "Done Editing" : "Edit Home", enabled: true },
                 { icon: "close", label: "Free RAM", enabled: root.free_ram_enabled },
+                { icon: "star", label: "Wallpaper", enabled: true },
+                { icon: "grid", label: "App Library", enabled: true },
                 { icon: "clock", label: "StandBy", enabled: true },
                 { icon: "power", label: "Sleep", enabled: true },
             ]: Rectangle {
                 property <bool> focused: root.cc_open && root.cc_focus == j + 2;
                 x: 14px + mod(j, 2) * 140px;
-                y: 200px + floor(j / 2) * 50px;
+                y: 182px + floor(j / 2) * 46px;
                 width: 132px;
-                height: 42px;
+                height: 40px;
                 border-radius: 12px;
                 background: #ffffff1a;
                 opacity: action.enabled ? 1.0 : 0.4;
                 border-width: focused ? 2px : 1px;
                 border-color: focused ? #ffffffeb : #ffffff1a;
 
-                SbIcon { x: 12px; y: 13px; width: 16px; height: 16px; name: action.icon; }
+                SbIcon { x: 12px; y: 12px; width: 16px; height: 16px; name: action.icon; }
                 Text {
                     x: 36px;
                     width: parent.width - 44px;
@@ -1395,9 +1560,9 @@ export component SuperbirdShell inherits Window {
                 property <int> other-mb: max(0, root.ram_used_mb - root.ram_daemon_mb - root.ram_shell_mb - root.ram_app_mb);
                 property <float> total: max(1, root.ram_total_mb);
                 x: 14px;
-                y: 312px;
+                y: 326px;
                 width: 272px;
-                height: 124px;
+                height: 112px;
                 border-radius: 16px;
                 background: #ffffff12;
                 border-width: 1px;

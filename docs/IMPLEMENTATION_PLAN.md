@@ -111,6 +111,19 @@ Goal: the device looks like the prototype render.
 
 **Done when:** a side-by-side capture of device and prototype matches on layout, icons, dock, top bar, CC and drawer; no missing glyphs anywhere.
 
+**Progress (host-verified with screenshots, not yet on device):** 2.1–2.9 are implemented
+(branches `claude/superbird-tvos-analysis-6e2853` and `claude/shell-visuals`). 2.10 (motion
+pass on device) remains. Follow-ups found along the way:
+
+- **Touch should count as activity.** Touch goes Weston → shell and never reaches
+  `superbirdd`, so the daemon's idle timer can dim and sleep the screen while someone is
+  using it by touch. The shell should send `ShellCommand::WakeDisplay` (or a lighter
+  activity ping) on touch input.
+- **Remember the chosen wallpaper** across restarts (it currently starts at
+  `SUPERBIRD_WALLPAPER`, default the first built-in).
+- **Glass cost on device:** each glass element draws a slice of a 200×120 frosted texture
+  plus a tint, with no clipping layers; confirm frame time on the Mali-G31 (Phase 4).
+
 ## Phase 3: Live data, onboarding, first-party apps
 
 | Task | Change | Size |

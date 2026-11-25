@@ -4,6 +4,7 @@ mod grid;
 mod ipc;
 mod state;
 mod tree_layout;
+mod wallpaper;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -25,8 +26,59 @@ use crate::tree_layout::{Prim, PrimKind};
 slint::include_modules!();
 
 const DOCK_SLOTS: i32 = 5;
-/// Control Center rows reachable with the dial (2 sliders + 4 actions).
-const CC_ROWS: i32 = 6;
+/// Control Center rows reachable with the dial (2 sliders + 6 actions).
+const CC_ROWS: i32 = 8;
+
+/// Wallpaper rotation state. Two UI layers (a/b) alternate so changes crossfade.
+struct WallpaperCtl {
+    dir: Option<PathBuf>,
+    list: Vec<wallpaper::Wallpaper>,
+    index: usize,
+    showing_b: bool,
+}
+
+impl WallpaperCtl {
+    fn new(dir: Option<PathBuf>) -> Self {
+        let list = wallpaper::discover(dir.as_deref());
+        Self { dir, list, index: 0, showing_b: false }
+    }
+
+    /// Shows wallpaper `index` (wrapping), skipping photos that fail to decode.
+    /// `fade` crossfades from the current one. Returns the name shown.
+    fn show(&mut self, ui: &SuperbirdShell, index: usize, fade: bool) -> Option<String> {
+        let backdrop = ui.global::<Backdrop>();
+        for step in 0..self.list.len() {
+            let i = (index + step) % self.list.len();
+            let Some(loaded) = wallpaper::load(&self.list[i]) else {
+                info!(wallpaper = %self.list[i].name(), "Skipping wallpaper that failed to load");
+                continue;
+            };
+            let to_b = fade && !self.showing_b;
+            if to_b {
+                backdrop.set_image_b(loaded.image);
+                backdrop.set_frosted_b(loaded.frosted);
+            } else {
+                backdrop.set_image_a(loaded.image);
+                backdrop.set_frosted_a(loaded.frosted);
+            }
+            backdrop.set_show_b(to_b);
+            self.showing_b = to_b;
+            self.index = i;
+            return Some(self.list[i].name());
+        }
+        None
+    }
+
+    /// Advances to the next wallpaper, re-scanning the photo folder first.
+    fn next(&mut self, ui: &SuperbirdShell) -> Option<String> {
+        let current = self.list.get(self.index).cloned();
+        self.list = wallpaper::discover(self.dir.as_deref());
+        let pos = current
+            .and_then(|c| self.list.iter().position(|w| *w == c))
+            .unwrap_or(self.index);
+        self.show(ui, pos + 1, true)
+    }
+}
 
 fn color_id(c: WidgetColor) -> i32 {
     match c {
@@ -281,6 +333,19 @@ fn main() -> Result<()> {
         std::env::var("SUPERBIRD_ADDR").unwrap_or_else(|_| "127.0.0.1:8891".into());
 
     let ui = SuperbirdShell::new()?;
+
+    // Wallpapers: built-ins plus photos from SUPERBIRD_WALLPAPER_DIR, defaulting to a
+    // `wallpapers/` folder next to the homescreen state file (/var/lib/thingos on device).
+    let wallpaper_dir = std::env::var("SUPERBIRD_WALLPAPER_DIR")
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| state_path.parent().map(|d| d.join("wallpapers")));
+    let wallpapers = Rc::new(RefCell::new(WallpaperCtl::new(wallpaper_dir)));
+    let first = std::env::var("SUPERBIRD_WALLPAPER")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    wallpapers.borrow_mut().show(&ui, first, false);
     let state = Rc::new(RefCell::new(HomescreenState::new(Some(state_path))));
 
     // Initial render before IPC connects
@@ -544,11 +609,13 @@ fn main() -> Result<()> {
                     ui.invoke_toggle_edit_mode();
                 }
                 3 => ui.invoke_free_ram(),
-                4 => {
+                4 => ui.invoke_next_wallpaper(),
+                5 => ui.invoke_open_library(),
+                6 => {
                     ui.set_cc_open(false);
                     ui.invoke_toggle_standby();
                 }
-                5 => {
+                7 => {
                     ui.set_cc_open(false);
                     ui.invoke_sleep_display();
                 }
@@ -653,6 +720,44 @@ fn main() -> Result<()> {
 
     // 200ms UX housekeeping timer: auto-dismiss toast (2.6s), auto-hide HUD (1.6s), and
     // enter StandBy Night Clock after inactivity.
+    // Wallpaper: manual change (W key / Control Center) and auto-rotation
+    {
+        let ui_weak = ui.as_weak();
+        let wallpapers = wallpapers.clone();
+        ui.on_next_wallpaper(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(name) = wallpapers.borrow_mut().next(&ui) {
+                ui.set_toast_text(SharedString::from(format!("Wallpaper: {name}")));
+            }
+        });
+    }
+    // Rotates every SUPERBIRD_WALLPAPER_SECS (default 120, 0 = off). Paused while an app
+    // is in the foreground or StandBy is showing, so it never costs anything off-screen.
+    let wallpaper_timer = slint::Timer::default();
+    let rotate_secs: u64 = std::env::var("SUPERBIRD_WALLPAPER_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120);
+    if rotate_secs > 0 {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let wallpapers = wallpapers.clone();
+        wallpaper_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(rotate_secs),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let st = state.borrow();
+                let app_in_front = st.active_app_id.is_some() && !st.app_frozen;
+                if app_in_front || ui.get_standby_open() {
+                    return;
+                }
+                drop(st);
+                wallpapers.borrow_mut().next(&ui);
+            },
+        );
+    }
+
     let toast_timer = slint::Timer::default();
     let last_toast = Rc::new(RefCell::new(String::new()));
     let toast_ticks = Rc::new(RefCell::new(0u8));
