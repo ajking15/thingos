@@ -291,9 +291,17 @@ export component SuperbirdShell inherits Window {
     callback add_catalog_widget(string);
     callback launch_dock_app(int);
 
+    // Desktop keyboard shortcuts that simulate the hardware controls during host dev.
+    // Off on the device (SUPERBIRD_DEV_KEYS=0): there, superbirdd is the only source
+    // of button/dial input and forwards it over IPC.
+    in property <bool> dev_keys: true;
+
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
         key-pressed(event) => {
+            if (!root.dev_keys) {
+                return reject;
+            }
             if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
                 root.dial_spin(1);
                 return accept;
