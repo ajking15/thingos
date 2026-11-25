@@ -2,14 +2,25 @@ export type WidgetSize = "2x1" | "3x1" | "4x1" | "6x1" | "3x2";
 export type WidgetTextStyle = "display" | "title" | "subtitle" | "body" | "caption" | "mono";
 export type WidgetColor = "primary" | "muted" | "accent" | "amber" | "emerald" | "rose";
 
+/**
+ * Icons bundled with ThingOS (crates/shell/ui/icons). Aliases such as "light",
+ * "weather" or "volume-mute" are also accepted; unknown names render the first letter.
+ */
+export type IconName =
+  | "bluetooth" | "bulb" | "calendar" | "cast" | "check" | "clock" | "close" | "cloud"
+  | "cloud-sun" | "dot" | "fan" | "grid" | "heart" | "home" | "lock" | "minus" | "move"
+  | "music" | "next" | "pause" | "play" | "plus" | "power" | "prev" | "rain" | "resize"
+  | "settings" | "snow" | "star" | "sun" | "thermometer" | "unlock" | "volume"
+  | "volume-off" | "wifi";
+
 export type WidgetNode =
   | { type: "column"; gap?: number; children: WidgetNode[] }
   | { type: "row"; gap?: number; space_between?: boolean; children: WidgetNode[] }
   | { type: "text"; value: string; style?: WidgetTextStyle; color?: WidgetColor }
-  | { type: "icon"; name: string; color?: WidgetColor }
+  | { type: "icon"; name: IconName | (string & {}); color?: WidgetColor }
   | { type: "progress"; value: number; color?: WidgetColor }
-  | { type: "toggle"; icon: string; active: boolean; action: string }
-  | { type: "button"; label: string; action: string }
+  | { type: "toggle"; icon: IconName | (string & {}); active: boolean; action: string }
+  | { type: "button"; label?: string; icon?: IconName | (string & {}); action: string }
   | { type: "spacer" };
 
 export interface WidgetDefinition<TState = Record<string, unknown>> {

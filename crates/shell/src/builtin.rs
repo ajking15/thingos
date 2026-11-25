@@ -64,6 +64,14 @@ fn text(value: impl Into<String>, style: WidgetTextStyle, color: WidgetColor) ->
     }
 }
 
+fn icon_button(icon: &str, action: &str) -> WidgetNode {
+    WidgetNode::Button {
+        label: String::new(),
+        icon: Some(icon.into()),
+        action: action.into(),
+    }
+}
+
 fn column(gap: u16, children: Vec<WidgetNode>) -> WidgetNode {
     WidgetNode::Column { gap, children }
 }
@@ -183,15 +191,9 @@ fn now_playing(media: &MediaState, size: WidgetSize) -> WidgetNode {
                     false,
                     vec![
                         WidgetNode::Spacer,
-                        WidgetNode::Button {
-                            label: "◀◀".into(),
-                            action: "media.prev".into(),
-                        },
+                        icon_button("prev", "media.prev"),
                         play,
-                        WidgetNode::Button {
-                            label: "▶▶".into(),
-                            action: "media.next".into(),
-                        },
+                        icon_button("next", "media.next"),
                         WidgetNode::Spacer,
                     ],
                 ),
@@ -199,7 +201,7 @@ fn now_playing(media: &MediaState, size: WidgetSize) -> WidgetNode {
         );
     }
 
-    let status = if media.is_playing { "▶ Playing via Spotify Bridge" } else { "❚❚ Paused" };
+    let status = if media.is_playing { "Playing via Spotify Bridge" } else { "Paused" };
     let mut info = vec![
         text("NOW PLAYING", Caption, Muted),
         text(media.track_title.clone(), Title, Primary),
@@ -215,15 +217,9 @@ fn now_playing(media: &MediaState, size: WidgetSize) -> WidgetNode {
     }
     let mut children = vec![column(4, info)];
     if size == WidgetSize::Banner6x1 {
-        children.push(WidgetNode::Button {
-            label: "◀◀".into(),
-            action: "media.prev".into(),
-        });
+        children.push(icon_button("prev", "media.prev"));
         children.push(play);
-        children.push(WidgetNode::Button {
-            label: "▶▶".into(),
-            action: "media.next".into(),
-        });
+        children.push(icon_button("next", "media.next"));
     } else {
         children.push(play);
     }

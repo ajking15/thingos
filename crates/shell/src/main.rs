@@ -53,6 +53,7 @@ fn to_ui_prim(p: Prim) -> UiPrim {
         w: p.w,
         h: p.h,
         text: SharedString::from(p.text),
+        icon: SharedString::from(p.icon),
         color_id: color_id(p.color),
         font_size: tree_layout::font_size(p.style),
         font_weight: tree_layout::font_weight(p.style),
@@ -405,7 +406,7 @@ fn main() -> Result<()> {
             if let Some(ui) = ui_weak.upgrade() {
                 state.borrow_mut().brightness_pct = clamped;
                 ui.set_brightness_pct(clamped as i32);
-                ui.set_hud_icon(SharedString::from("☀"));
+                ui.set_hud_icon(SharedString::from("sun"));
                 ui.set_hud_label(SharedString::from("Brightness"));
                 ui.set_hud_pct(clamped as i32);
                 ui.set_hud_visible(true);
@@ -428,7 +429,7 @@ fn main() -> Result<()> {
                 let mut st = state.borrow_mut();
                 let next = (st.media.volume_pct as i32 + delta).clamp(0, 100) as u8;
                 st.media.volume_pct = next;
-                ui.set_hud_icon(SharedString::from(if next == 0 { "🔇" } else { "🔊" }));
+                ui.set_hud_icon(SharedString::from(if next == 0 { "volume-off" } else { "volume" }));
                 ui.set_hud_label(SharedString::from("Volume"));
                 ui.set_hud_pct(next as i32);
                 ui.set_hud_visible(true);

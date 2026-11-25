@@ -1,3 +1,7 @@
+// Bundled UI font (OFL-1.1, from Slint's own Inter subset). The device image ships no
+// system fonts, so the shell must carry its own.
+import "fonts/Inter-VariableFont.ttf";
+
 export struct UiPrim {
     // 0 = Text, 1 = Icon, 2 = Progress, 3 = Toggle, 4 = Button
     kind: int,
@@ -6,6 +10,8 @@ export struct UiPrim {
     w: length,
     h: length,
     text: string,
+    // Canonical bundled icon id (see SbIcon); empty = no icon / unknown name (use `text`).
+    icon: string,
     // 0 = Primary, 1 = Muted, 2 = Accent, 3 = Amber, 4 = Emerald, 5 = Rose
     color_id: int,
     font_size: length,
@@ -91,6 +97,50 @@ global Grid {
     }
 }
 
+// Monochrome SVG icon tinted with `tint`. Ids must stay in sync with ICON_IDS in
+// crates/shell/src/tree_layout.rs (a unit test checks this).
+component SbIcon inherits Image {
+    in property <string> name;
+    in property <color> tint: #ffffff;
+    colorize: tint;
+    image-fit: contain;
+    source: name == "bluetooth" ? @image-url("icons/bluetooth.svg")
+        : name == "bulb" ? @image-url("icons/bulb.svg")
+        : name == "calendar" ? @image-url("icons/calendar.svg")
+        : name == "cast" ? @image-url("icons/cast.svg")
+        : name == "check" ? @image-url("icons/check.svg")
+        : name == "clock" ? @image-url("icons/clock.svg")
+        : name == "close" ? @image-url("icons/close.svg")
+        : name == "cloud" ? @image-url("icons/cloud.svg")
+        : name == "cloud-sun" ? @image-url("icons/cloud-sun.svg")
+        : name == "fan" ? @image-url("icons/fan.svg")
+        : name == "grid" ? @image-url("icons/grid.svg")
+        : name == "heart" ? @image-url("icons/heart.svg")
+        : name == "home" ? @image-url("icons/home.svg")
+        : name == "lock" ? @image-url("icons/lock.svg")
+        : name == "minus" ? @image-url("icons/minus.svg")
+        : name == "move" ? @image-url("icons/move.svg")
+        : name == "music" ? @image-url("icons/music.svg")
+        : name == "next" ? @image-url("icons/next.svg")
+        : name == "pause" ? @image-url("icons/pause.svg")
+        : name == "play" ? @image-url("icons/play.svg")
+        : name == "plus" ? @image-url("icons/plus.svg")
+        : name == "power" ? @image-url("icons/power.svg")
+        : name == "prev" ? @image-url("icons/prev.svg")
+        : name == "rain" ? @image-url("icons/rain.svg")
+        : name == "resize" ? @image-url("icons/resize.svg")
+        : name == "settings" ? @image-url("icons/settings.svg")
+        : name == "snow" ? @image-url("icons/snow.svg")
+        : name == "star" ? @image-url("icons/star.svg")
+        : name == "sun" ? @image-url("icons/sun.svg")
+        : name == "thermometer" ? @image-url("icons/thermometer.svg")
+        : name == "unlock" ? @image-url("icons/unlock.svg")
+        : name == "volume" ? @image-url("icons/volume.svg")
+        : name == "volume-off" ? @image-url("icons/volume-off.svg")
+        : name == "wifi" ? @image-url("icons/wifi.svg")
+        : @image-url("icons/dot.svg");
+}
+
 component GlassCard inherits Rectangle {
     in property <bool> focused: false;
     in property <bool> edit_mode: false;
@@ -139,13 +189,20 @@ component WidgetTreeView inherits Rectangle {
             overflow: elide;
         }
 
-        // Icon primitive
-        if prim.kind == 1: Text {
+        // Icon primitive (bundled SVG; letter fallback for unknown names)
+        if prim.kind == 1 && prim.icon != "": SbIcon {
+            width: parent.width;
+            height: parent.height;
+            name: prim.icon;
+            tint: Theme.resolve-color(prim.color_id);
+        }
+        if prim.kind == 1 && prim.icon == "": Text {
             width: parent.width;
             height: parent.height;
             text: prim.text;
             color: Theme.resolve-color(prim.color_id);
-            font-size: 20px;
+            font-size: 18px;
+            font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -190,7 +247,15 @@ component WidgetTreeView inherits Rectangle {
                 background: prim.active ? Theme.resolve-color(prim.color_id) : #ffffffcc;
                 animate x { duration: 150ms; easing: ease-out; }
 
-                Text {
+                if prim.icon != "": SbIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width * 0.6;
+                    height: parent.height * 0.6;
+                    name: prim.icon;
+                    tint: #0a101d;
+                }
+                if prim.icon == "": Text {
                     width: parent.width;
                     height: parent.height;
                     text: prim.text;
@@ -217,16 +282,27 @@ component WidgetTreeView inherits Rectangle {
             border-width: 1px;
             border-color: #ffffff33;
 
-            Text {
-                width: parent.width;
-                height: parent.height;
-                text: prim.text;
-                color: #ffffff;
-                font-size: 13px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
+            HorizontalLayout {
+                padding-left: prim.text == "" ? 0px : 12px;
+                padding-right: prim.text == "" ? 0px : 12px;
+                spacing: 6px;
+                alignment: center;
+
+                if prim.icon != "": SbIcon {
+                    // Keep in sync with tree_layout::BUTTON_ICON.
+                    y: (parent.height - 16px) / 2;
+                    width: 16px;
+                    height: 16px;
+                    name: prim.icon;
+                }
+                if prim.text != "": Text {
+                    text: prim.text;
+                    color: #ffffff;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
 
             btn-ta := TouchArea {
@@ -243,6 +319,7 @@ export component SuperbirdShell inherits Window {
     width: 800px;
     height: 480px;
     background: #0a101d;
+    default-font-family: "Inter";
 
     in-out property <int> focused_index: 0;
     in-out property <int> picker_focus_index: 0;
@@ -252,7 +329,8 @@ export component SuperbirdShell inherits Window {
     in-out property <bool> picker_open: false;
     in-out property <bool> standby_open: false;
     in-out property <bool> hud_visible: false;
-    in-out property <string> hud_icon: "🔊";
+    // SbIcon id shown in the HUD pill ("volume", "volume-off", "sun").
+    in-out property <string> hud_icon: "volume";
     in-out property <string> hud_label: "Volume";
     in-out property <int> hud_pct: 68;
     in-out property <string> standby_track: "Midnight Horizon";
@@ -345,13 +423,23 @@ export component SuperbirdShell inherits Window {
         width: 752px;
         height: 32px;
 
-        Text {
+        // Daemon connection dot (green = connected, amber = standalone preview)
+        if !root.edit_mode: Rectangle {
             x: 0px;
-            width: 390px;
+            y: 12px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.daemon_connected ? #34d399 : #fbbf24;
+        }
+
+        Text {
+            x: root.edit_mode ? 0px : 16px;
+            width: 374px;
             height: 32px;
             text: root.edit_mode
                 ? (root.moving_instance_id != "" ? "Move Widget · Tap a highlighted slot or spin dial" : "Edit Mode · Move, resize, remove, or add widgets")
-                : ("ThingOS · " + root.ram_text + (root.daemon_connected ? " · ●" : ""));
+                : ("ThingOS · " + root.ram_text);
             color: root.edit_mode ? #38bdf8 : #ffffffbb;
             font-size: 12px;
             font-weight: root.edit_mode ? 600 : 400;
@@ -422,12 +510,22 @@ export component SuperbirdShell inherits Window {
             border-width: 1px;
             border-color: #ffffff33;
 
-            Text {
-                text: "☀ " + root.brightness_pct + "% · " + root.clock_text;
-                color: #ffffff;
-                font-size: 12px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+
+                SbIcon {
+                    y: 8px;
+                    width: 14px;
+                    height: 14px;
+                    name: "sun";
+                }
+                Text {
+                    text: root.brightness_pct + "% · " + root.clock_text;
+                    color: #ffffff;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
             }
 
             TouchArea {
@@ -523,13 +621,12 @@ export component SuperbirdShell inherits Window {
                 border-width: 1px;
                 border-color: #fda4af;
 
-                Text {
-                    text: "✕";
-                    color: #ffffff;
-                    font-size: 11px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                SbIcon {
+                    x: 6px;
+                    y: 6px;
+                    width: 12px;
+                    height: 12px;
+                    name: "close";
                 }
 
                 TouchArea {
@@ -556,13 +653,23 @@ export component SuperbirdShell inherits Window {
                     border-width: 1px;
                     border-color: root.moving_instance_id == w.instance_id ? #7dd3fc : #ffffff44;
 
-                    Text {
-                        text: root.moving_instance_id == w.instance_id ? "Moving" : "✥ Move";
-                        color: #ffffff;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        if root.moving_instance_id != w.instance_id: SbIcon {
+                            y: 7px;
+                            width: 12px;
+                            height: 12px;
+                            name: "move";
+                        }
+                        Text {
+                            text: root.moving_instance_id == w.instance_id ? "Moving" : "Move";
+                            color: #ffffff;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
 
                     TouchArea {
@@ -586,13 +693,23 @@ export component SuperbirdShell inherits Window {
                     border-width: 1px;
                     border-color: w.can_resize ? #ffffff44 : #ffffff1a;
 
-                    Text {
-                        text: w.can_resize ? (w.size_label + " ⤢") : w.size_label;
-                        color: w.can_resize ? #ffffff : #ffffff66;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        Text {
+                            text: w.size_label;
+                            color: w.can_resize ? #ffffff : #ffffff66;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if w.can_resize: SbIcon {
+                            y: 7px;
+                            width: 12px;
+                            height: 12px;
+                            name: "resize";
+                        }
                     }
 
                     TouchArea {
@@ -939,7 +1056,11 @@ export component SuperbirdShell inherits Window {
 
                         HorizontalLayout {
                             alignment: space-between;
-                            Text { text: "☀ Brightness (Spin Dial)"; color: #ffffffcc; font-size: 12px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                SbIcon { width: 14px; height: 14px; name: "sun"; tint: #ffffffcc; }
+                                Text { text: "Brightness (Spin Dial)"; color: #ffffffcc; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            }
                             Text { text: root.brightness_pct + "%"; color: #38bdf8; font-size: 13px; font-weight: 700; }
                         }
 
@@ -1041,8 +1162,15 @@ export component SuperbirdShell inherits Window {
             spacing: 10px;
             alignment: center;
 
+            SbIcon {
+                y: 13px;
+                width: 18px;
+                height: 18px;
+                name: root.hud_icon;
+            }
+
             Text {
-                text: root.hud_icon + " " + root.hud_label;
+                text: root.hud_label;
                 color: #ffffff;
                 font-size: 12px;
                 font-weight: 600;
@@ -1120,14 +1248,27 @@ export component SuperbirdShell inherits Window {
                 border-width: 1px;
                 border-color: #f9731644;
 
-                Text {
-                    text: (root.standby_playing ? "▶ " : "❚❚ ") + root.standby_track + " · " + root.standby_artist;
-                    color: #fdba74;
-                    font-size: 14px;
-                    font-weight: 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    overflow: elide;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 8px;
+                    alignment: center;
+
+                    SbIcon {
+                        y: 14px;
+                        width: 16px;
+                        height: 16px;
+                        name: root.standby_playing ? "play" : "pause";
+                        tint: #fdba74;
+                    }
+                    Text {
+                        text: root.standby_track + " · " + root.standby_artist;
+                        color: #fdba74;
+                        font-size: 14px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
             }
         }

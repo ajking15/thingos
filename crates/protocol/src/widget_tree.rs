@@ -114,8 +114,13 @@ pub enum WidgetNode {
         active: bool,
         action: String,
     },
+    /// A pressable button. Give it a `label`, an `icon`, or both; an icon-only button
+    /// renders as a compact square.
     Button {
+        #[serde(default)]
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
         action: String,
     },
     Spacer,
