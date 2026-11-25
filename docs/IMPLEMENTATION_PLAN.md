@@ -115,10 +115,10 @@ Goal: the device looks like the prototype render.
 (branches `claude/superbird-tvos-analysis-6e2853` and `claude/shell-visuals`). 2.10 (motion
 pass on device) remains. Follow-ups found along the way:
 
-- **Touch should count as activity.** Touch goes Weston → shell and never reaches
-  `superbirdd`, so the daemon's idle timer can dim and sleep the screen while someone is
-  using it by touch. The shell should send `ShellCommand::WakeDisplay` (or a lighter
-  activity ping) on touch input.
+- ~~**Touch should count as activity.**~~ Done: the shell watches touch/pointer events
+  (Slint winit hook, `crates/shell/src/activity.rs`) and sends a throttled
+  `ShellCommand::UserActivity`; a touch on a sleeping screen only wakes it. Still to confirm
+  on device with the TLSC6x touchscreen.
 - **Remember the chosen wallpaper** across restarts (it currently starts at
   `SUPERBIRD_WALLPAPER`, default the first built-in).
 - **Glass cost on device:** each glass element draws a slice of a 200×120 frosted texture

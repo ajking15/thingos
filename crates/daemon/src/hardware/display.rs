@@ -152,6 +152,8 @@ pub struct DisplayController {
     backend: Arc<dyn BacklightBackend>,
     cfg: DisplayConfig,
     inner: Mutex<Inner>,
+    /// Mirrors `power == Asleep` for synchronous readers (status snapshots).
+    asleep: std::sync::atomic::AtomicBool,
 }
 
 impl DisplayController {
@@ -174,7 +176,13 @@ impl DisplayController {
                 power: DisplayPowerState::Active,
                 last_activity: Instant::now(),
             }),
+            asleep: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// True while the backlight is off (`sleep()` until the next `wake()` / brightness change).
+    pub fn is_asleep(&self) -> bool {
+        self.asleep.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn discover_default(initial_pct: u8) -> Arc<Self> {
@@ -219,6 +227,7 @@ impl DisplayController {
             let mut g = self.inner.lock().await;
             g.user_pct = target;
             g.power = DisplayPowerState::Active;
+            self.asleep.store(false, std::sync::atomic::Ordering::Relaxed);
             g.last_activity = Instant::now();
             g.current_pct
         };
@@ -235,6 +244,7 @@ impl DisplayController {
                 return;
             }
             g.power = DisplayPowerState::Asleep;
+            self.asleep.store(true, std::sync::atomic::Ordering::Relaxed);
             g.current_pct
         };
         info!("Putting display to sleep");
@@ -252,6 +262,7 @@ impl DisplayController {
             g.last_activity = Instant::now();
             let inactive = g.power != DisplayPowerState::Active;
             g.power = DisplayPowerState::Active;
+            self.asleep.store(false, std::sync::atomic::Ordering::Relaxed);
             (inactive, g.current_pct, g.user_pct)
         };
         if was_inactive {
@@ -386,11 +397,13 @@ mod tests {
         let res = ctrl.check_idle(t0 + Duration::from_secs(35)).await;
         assert_eq!(res, Some((DisplayPowerState::Asleep, 0)));
         assert!(*mock.powered_off.lock().unwrap());
+        assert!(ctrl.is_asleep());
         assert_eq!(mock.writes.lock().unwrap().last().copied(), Some(0));
 
         // Wake restores user brightness (80%)
         assert!(ctrl.wake().await);
         assert!(!*mock.powered_off.lock().unwrap());
+        assert!(!ctrl.is_asleep());
         assert_eq!(ctrl.status().await.current_brightness_pct, 80);
         assert_eq!(mock.writes.lock().unwrap().last().copied(), Some(pct_to_raw(80, 255)));
     }

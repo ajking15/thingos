@@ -44,6 +44,8 @@ export type NetworkLink = "bt_pan" | "usb" | "wifi" | "other" | "offline";
 
 export interface SystemStatus {
   brightness_pct: number;
+  /** False while the backlight is off (auto-sleep or Sleep). */
+  display_on: boolean;
   network: NetworkLink;
   bluetooth_connected: boolean;
   ram_used_mb: number;

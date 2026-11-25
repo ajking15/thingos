@@ -1,3 +1,4 @@
+mod activity;
 mod builtin;
 mod dock;
 mod grid;
@@ -409,6 +410,7 @@ fn main() -> Result<()> {
                                     st.ram_app_mb = sys.ram_app_mb;
                                     st.active_slot = sys.active_slot;
                                     st.network = sys.network;
+                                    st.display_on = sys.display_on;
                                     st.bluetooth_connected = sys.bluetooth_connected;
                                     st.active_app_id = sys.active_app_id;
                                     st.app_frozen = sys.app_frozen;
@@ -1258,6 +1260,41 @@ fn main() -> Result<()> {
                         ui.set_toast_text(SharedString::from(format!("{} is not installed", slot.name)));
                     }
                 }
+            }
+        });
+    }
+
+    // Touch / pointer activity -> superbirdd (resets the display idle timer; a touch on a
+    // sleeping screen only wakes it). See src/activity.rs.
+    {
+        use slint::winit_030::{winit::event::{ElementState, TouchPhase, WindowEvent}, EventResult, WinitWindowAccessor};
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let mut gate = activity::ActivityGate::default();
+        ui.window().on_winit_window_event(move |_, event| {
+            let input = match event {
+                WindowEvent::Touch(t) => match t.phase {
+                    TouchPhase::Started => activity::Input::PressStart,
+                    TouchPhase::Moved => activity::Input::Activity,
+                    TouchPhase::Ended | TouchPhase::Cancelled => activity::Input::PressEnd,
+                },
+                WindowEvent::MouseInput { state: ElementState::Pressed, .. } => activity::Input::PressStart,
+                WindowEvent::MouseInput { state: ElementState::Released, .. } => activity::Input::PressEnd,
+                WindowEvent::MouseWheel { .. } => activity::Input::Activity,
+                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                    activity::Input::Activity
+                }
+                _ => return EventResult::Propagate,
+            };
+            let display_on = state.borrow().display_on;
+            let decision = gate.on_input(input, display_on, std::time::Instant::now());
+            if decision.ping {
+                let _ = ipc_tx.send(ShellCommand::UserActivity);
+            }
+            if decision.swallow {
+                EventResult::PreventDefault
+            } else {
+                EventResult::Propagate
             }
         });
     }

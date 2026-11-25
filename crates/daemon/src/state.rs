@@ -100,6 +100,8 @@ pub struct DaemonState {
     pub network: superbird_protocol::NetworkLink,
     /// Per-slice memory, refreshed by the 1 Hz watchdog.
     pub slices: crate::lifecycle::psi::SliceMemory,
+    /// Same controller as `AppState::display`; read synchronously for `display_on`.
+    pub display: Arc<DisplayController>,
 }
 
 /// Cheaply clonable handle shared by every HTTP/WebSocket handler.
@@ -132,7 +134,9 @@ impl AppState {
         );
         let mem = read_proc_meminfo();
         let initial_brightness = 90;
+        let display = DisplayController::discover_default(initial_brightness);
         let inner = Arc::new(Mutex::new(DaemonState {
+            display: display.clone(),
             lifecycle: AppLifecycleManager::new(),
             brightness_pct: initial_brightness,
             ram_used_mb: mem.map(|m| m.used_mb).unwrap_or(118),
@@ -160,7 +164,6 @@ impl AppState {
             inner.clone(),
             events.clone(),
         );
-        let display = DisplayController::discover_default(initial_brightness);
         let ota = OtaManager::discover_default();
         let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
         Self {
@@ -576,6 +579,20 @@ impl AppState {
                 self.emit(DaemonEvent::SystemStatus(status));
                 return;
             }
+            ShellCommand::UserActivity => {
+                drop(st);
+                // Resets the idle timer; only report status if the screen actually woke.
+                if self.display.wake().await {
+                    let pct = self.display.status().await.current_brightness_pct;
+                    let status = {
+                        let mut st = self.inner.lock().await;
+                        st.brightness_pct = pct;
+                        status_of(&st, self.media_bridge.avrcp.is_connected())
+                    };
+                    self.emit(DaemonEvent::SystemStatus(status));
+                }
+                return;
+            }
             ShellCommand::WakeDisplay => {
                 drop(st);
                 self.display.wake().await;
@@ -615,6 +632,7 @@ impl AppState {
 fn status_of(st: &DaemonState, bluetooth_connected: bool) -> SystemStatus {
     SystemStatus {
         brightness_pct: st.brightness_pct,
+        display_on: !st.display.is_asleep(),
         network: st.network,
         bluetooth_connected,
         ram_used_mb: st.ram_used_mb,

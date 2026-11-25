@@ -40,6 +40,10 @@ pub enum NetworkLink {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemStatus {
     pub brightness_pct: u8,
+    /// False while the backlight is off (auto-sleep or Sleep). The shell swallows the
+    /// touch that wakes it, like the daemon does for hardware buttons.
+    #[serde(default = "default_true")]
+    pub display_on: bool,
     #[serde(default)]
     pub network: NetworkLink,
     pub bluetooth_connected: bool,
@@ -138,4 +142,11 @@ pub enum ShellCommand {
     MediaPrev,
     SleepDisplay,
     WakeDisplay,
+    /// The user touched the screen (or used a mouse/keyboard in host dev). Resets the
+    /// display idle timer and wakes a dimmed or sleeping screen. Throttled by the shell.
+    UserActivity,
+}
+
+fn default_true() -> bool {
+    true
 }

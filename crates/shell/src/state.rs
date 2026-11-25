@@ -98,6 +98,8 @@ pub struct HomescreenState {
     pub active_slot: String,
     /// How the device reaches the network (top bar).
     pub network: NetworkLink,
+    /// False while the daemon reports the backlight off.
+    pub display_on: bool,
     pub bluetooth_connected: bool,
     /// App running in (or frozen in) `app-runtime.slice`, for the dock indicator.
     pub active_app_id: Option<Uuid>,
@@ -142,6 +144,7 @@ impl HomescreenState {
             ram_app_mb: 0,
             active_slot: "A".into(),
             network: NetworkLink::Offline,
+            display_on: true,
             bluetooth_connected: false,
             active_app_id: None,
             app_frozen: false,

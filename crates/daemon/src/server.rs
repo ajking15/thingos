@@ -1077,6 +1077,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn user_activity_wakes_a_sleeping_display() {
+        let (state, dir) = test_state(None);
+        let mut events = state.events.subscribe();
+
+        state.handle_shell_command(ShellCommand::SleepDisplay).await;
+        assert!(state.display.is_asleep());
+        assert!(!state.system_status().await.display_on);
+
+        state.handle_shell_command(ShellCommand::UserActivity).await;
+        assert!(!state.display.is_asleep());
+        let status = state.system_status().await;
+        assert!(status.display_on);
+        assert!(status.brightness_pct > 0);
+
+        // The shell is told the screen is back on.
+        let mut saw_on = false;
+        while let Ok(ev) = events.try_recv() {
+            if let DaemonEvent::SystemStatus(s) = ev {
+                saw_on |= s.display_on;
+            }
+        }
+        assert!(saw_on);
+
+        // Activity while already awake changes nothing and emits nothing.
+        state.handle_shell_command(ShellCommand::UserActivity).await;
+        assert!(events.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn media_status_and_spotify_login_unconfigured() {
         let (state, dir) = test_state(None);
         let app = router(state);
