@@ -9,17 +9,39 @@ pub struct MediaState {
     pub track_title: String,
     pub artist: String,
     pub album: String,
+    /// Artwork as reported by the source (for Spotify, an HTTPS image URL). Web apps use this.
     pub artwork_path: Option<String>,
+    /// Local cached copy of the artwork, written by `superbirdd`, for the native shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_file: Option<String>,
     pub is_playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub volume_pct: u8,
 }
 
+/// How the device currently reaches the network. The Car Thing has no Wi-Fi radio,
+/// so the normal path is Bluetooth PAN tethering through the paired phone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkLink {
+    /// Bluetooth PAN (`bnep*`) through the paired phone.
+    BtPan,
+    /// USB gadget networking (CDC-NCM `usb*`) to a computer.
+    Usb,
+    /// A USB Wi-Fi dongle in USB host mode (`wl*`).
+    Wifi,
+    /// Any other link that is up (Ethernet adapters, or the host machine in dev).
+    Other,
+    #[default]
+    Offline,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemStatus {
     pub brightness_pct: u8,
-    pub wifi_connected: bool,
+    #[serde(default)]
+    pub network: NetworkLink,
     pub bluetooth_connected: bool,
     pub ram_used_mb: u32,
     pub ram_total_mb: u32,

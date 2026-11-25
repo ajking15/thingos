@@ -51,6 +51,7 @@ impl AvrcpPlayerSnapshot {
             artist: self.track.artist.clone(),
             album: self.track.album.clone(),
             artwork_path: None,
+            artwork_file: None,
             is_playing: parse_avrcp_playing(&self.status),
             position_ms: self.position_ms,
             duration_ms: self.track.duration_ms,

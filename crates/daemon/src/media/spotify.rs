@@ -183,6 +183,7 @@ impl SpotifyPlaybackResponse {
             artist,
             album,
             artwork_path,
+            artwork_file: None,
             is_playing: self.is_playing,
             position_ms: self.progress_ms.unwrap_or(0),
             duration_ms: item.duration_ms,

@@ -140,16 +140,15 @@ fn fmt_ms(ms: u64) -> String {
 fn now_playing(media: &MediaState, size: WidgetSize) -> WidgetNode {
     use WidgetColor::*;
     use WidgetTextStyle::*;
-    let progress = if media.duration_ms > 0 {
-        (media.position_ms as f32 / media.duration_ms as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
+    let progress = WidgetNode::Progress {
+        value: if media.duration_ms > 0 {
+            (media.position_ms as f32 / media.duration_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        color: Primary,
     };
-    let play = WidgetNode::Toggle {
-        icon: if media.is_playing { "pause" } else { "play" }.into(),
-        active: media.is_playing,
-        action: "media.toggle_play".into(),
-    };
+    let play = icon_button(if media.is_playing { "pause" } else { "play" }, "media.toggle_play");
     let subtitle = if media.album.is_empty() {
         media.artist.clone()
     } else {
@@ -158,26 +157,25 @@ fn now_playing(media: &MediaState, size: WidgetSize) -> WidgetNode {
 
     if size == WidgetSize::Large3x2 {
         return column(
-            8,
+            10,
             vec![
                 row(
-                    0,
-                    true,
+                    14,
+                    false,
                     vec![
-                        text("NOW PLAYING", Caption, Muted),
-                        WidgetNode::Icon {
-                            name: "music".into(),
-                            color: Accent,
-                        },
+                        WidgetNode::Artwork { size: 96 },
+                        column(
+                            4,
+                            vec![
+                                text("NOW PLAYING", Caption, Muted),
+                                text(media.track_title.clone(), Title, Primary),
+                                text(subtitle, Body, Muted),
+                            ],
+                        ),
                     ],
                 ),
                 WidgetNode::Spacer,
-                text(media.track_title.clone(), Title, Primary),
-                text(subtitle, Body, Muted),
-                WidgetNode::Progress {
-                    value: progress,
-                    color: Accent,
-                },
+                progress,
                 row(
                     0,
                     true,
@@ -201,29 +199,28 @@ fn now_playing(media: &MediaState, size: WidgetSize) -> WidgetNode {
         );
     }
 
-    let status = if media.is_playing { "Playing via Spotify Bridge" } else { "Paused" };
-    let mut info = vec![
-        text("NOW PLAYING", Caption, Muted),
-        text(media.track_title.clone(), Title, Primary),
-        text(subtitle, Body, Muted),
-    ];
-    if size == WidgetSize::Medium3x1 {
-        info.push(text(status, Caption, Accent));
-    } else {
-        info.push(WidgetNode::Progress {
-            value: progress,
-            color: Accent,
-        });
-    }
-    let mut children = vec![column(4, info)];
-    if size == WidgetSize::Banner6x1 {
-        children.push(icon_button("prev", "media.prev"));
-        children.push(play);
-        children.push(icon_button("next", "media.next"));
-    } else {
-        children.push(play);
-    }
-    row(16, false, children)
+    // 3x1 / 4x1 / 6x1: album art beside title, artist, transport controls and progress
+    // (the prototype's media card).
+    row(
+        14,
+        false,
+        vec![
+            WidgetNode::Artwork { size: 84 },
+            column(
+                6,
+                vec![
+                    text(media.track_title.clone(), Title, Primary),
+                    text(subtitle, Body, Muted),
+                    row(
+                        8,
+                        false,
+                        vec![icon_button("prev", "media.prev"), play, icon_button("next", "media.next")],
+                    ),
+                    progress,
+                ],
+            ),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -236,6 +233,7 @@ mod tests {
             artist: "Tycho".into(),
             album: "Epoch".into(),
             artwork_path: None,
+            artwork_file: None,
             is_playing: true,
             position_ms: 94_000,
             duration_ms: 248_000,
@@ -261,6 +259,28 @@ mod tests {
                     assert!(p.y + p.h <= h + 0.5, "{kind:?} {size:?} overflows: {p:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn compact_now_playing_has_art_transport_and_progress() {
+        use crate::tree_layout::PrimKind;
+        let m = media();
+        let ctx = BuiltinContext {
+            time: "",
+            date: "",
+            media: &m,
+        };
+        for size in [WidgetSize::Medium3x1, WidgetSize::Wide4x1, WidgetSize::Banner6x1] {
+            let (w, h) = crate::grid::content_px(size);
+            let prims = crate::tree_layout::layout(&BuiltinKind::NowPlaying.render(&ctx, size), w, h);
+            let art = prims.iter().find(|p| p.kind == PrimKind::Artwork).expect("artwork");
+            assert_eq!(art.w, art.h, "{size:?} artwork is square");
+            let actions: Vec<_> = prims.iter().filter(|p| !p.action.is_empty()).map(|p| p.action.as_str()).collect();
+            assert_eq!(actions, ["media.prev", "media.toggle_play", "media.next"], "{size:?}");
+            assert!(prims.iter().any(|p| p.kind == PrimKind::Progress), "{size:?} progress");
+            let play = prims.iter().find(|p| p.action == "media.toggle_play").unwrap();
+            assert_eq!(play.icon, "pause", "playing shows the pause icon");
         }
     }
 

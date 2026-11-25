@@ -20,6 +20,9 @@ export struct UiPrim {
     value: float,
     active: bool,
     action: string,
+    // Artwork primitive: decoded album art (valid when has_image)
+    image: image,
+    has_image: bool,
 }
 
 export struct UiWidget {
@@ -33,6 +36,19 @@ export struct UiWidget {
     can_resize: bool,
     is_quickjs: bool,
     prims: [UiPrim],
+}
+
+export struct UiDockItem {
+    name: string,
+    // SbIcon id
+    icon: string,
+    bg: color,
+    fg: color,
+    installed: bool,
+    // App is frozen in app-runtime.slice (fast resume)
+    frozen: bool,
+    // App is open in the foreground
+    running: bool,
 }
 
 export struct UiCatalogItem {
@@ -114,6 +130,7 @@ component SbIcon inherits Image {
         : name == "cloud" ? @image-url("icons/cloud.svg")
         : name == "cloud-sun" ? @image-url("icons/cloud-sun.svg")
         : name == "fan" ? @image-url("icons/fan.svg")
+        : name == "globe" ? @image-url("icons/globe.svg")
         : name == "grid" ? @image-url("icons/grid.svg")
         : name == "heart" ? @image-url("icons/heart.svg")
         : name == "home" ? @image-url("icons/home.svg")
@@ -135,6 +152,7 @@ component SbIcon inherits Image {
         : name == "sun" ? @image-url("icons/sun.svg")
         : name == "thermometer" ? @image-url("icons/thermometer.svg")
         : name == "unlock" ? @image-url("icons/unlock.svg")
+        : name == "usb" ? @image-url("icons/usb.svg")
         : name == "volume" ? @image-url("icons/volume.svg")
         : name == "volume-off" ? @image-url("icons/volume-off.svg")
         : name == "wifi" ? @image-url("icons/wifi.svg")
@@ -273,6 +291,32 @@ component WidgetTreeView inherits Rectangle {
             }
         }
 
+        // Artwork primitive: album art, or a gradient tile with a note when there is none
+        if prim.kind == 5: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 12px;
+            clip: true;
+            background: @linear-gradient(135deg, #ec4899 0%, #8b5cf6 50%, #06b6d4 100%);
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000066;
+            drop-shadow-offset-y: 4px;
+
+            if !prim.has_image: SbIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: parent.width * 0.42;
+                height: parent.height * 0.42;
+                name: "music";
+            }
+            if prim.has_image: Image {
+                width: parent.width;
+                height: parent.height;
+                source: prim.image;
+                image-fit: cover;
+            }
+        }
+
         // Button primitive
         if prim.kind == 4: Rectangle {
             width: parent.width;
@@ -342,9 +386,15 @@ export component SuperbirdShell inherits Window {
     in-out property <string> ram_text: "118 / 512 MB · Slot A";
     in-out property <string> toast_text: "";
     in-out property <bool> daemon_connected: false;
+    // Top bar status (set from SystemStatus)
+    in-out property <string> network_icon: "globe";
+    in-out property <string> network_label: "Offline";
+    in-out property <bool> network_up: false;
+    in-out property <bool> bluetooth_on: false;
 
     in property <[UiWidget]> widgets: [];
     in property <[UiCatalogItem]> catalog_items: [];
+    in property <[UiDockItem]> dock_items: [];
     in property <[UiMoveSlot]> move_slots: [];
 
     callback dial_spin(int);
@@ -416,55 +466,79 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // Top Status Bar & Edit Mode / Control Center Controls
+    // Top Status Bar: status badge (left), Edit / + Add, Control Center pill (right)
     Rectangle {
         x: 24px;
         y: 12px;
         width: 752px;
         height: 32px;
 
-        // Daemon connection dot (green = connected, amber = standalone preview)
+        // Status badge: daemon dot + network state (prototype's top-left pill)
         if !root.edit_mode: Rectangle {
             x: 0px;
-            y: 12px;
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: root.daemon_connected ? #34d399 : #fbbf24;
+            y: 1px;
+            width: badge-row.preferred-width + 24px;
+            height: 30px;
+            border-radius: 15px;
+            background: #0f121a6b;
+            border-width: 1px;
+            border-color: #ffffff1f;
+
+            badge-row := HorizontalLayout {
+                x: 12px;
+                spacing: 8px;
+
+                Rectangle {
+                    y: 11px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.daemon_connected ? #1db954 : #fbbf24;
+                }
+                Text {
+                    text: "ThingOS · " + root.network_label;
+                    color: #ffffffd1;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
         }
 
-        Text {
-            x: root.edit_mode ? 0px : 16px;
-            width: 374px;
+        if root.edit_mode: Text {
+            x: 0px;
+            width: 360px;
             height: 32px;
-            text: root.edit_mode
-                ? (root.moving_instance_id != "" ? "Move Widget · Tap a highlighted slot or spin dial" : "Edit Mode · Move, resize, remove, or add widgets")
-                : ("ThingOS · " + root.ram_text);
-            color: root.edit_mode ? #38bdf8 : #ffffffbb;
+            text: root.moving_instance_id != "" ? "Move Widget · Tap a highlighted slot or spin dial" : "Edit Mode · Move, resize, remove, or add widgets";
+            color: #38bdf8;
             font-size: 12px;
-            font-weight: root.edit_mode ? 600 : 400;
+            font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
         }
 
         // + Add Widget button (visible in Edit Mode)
         if root.edit_mode: Rectangle {
-            x: 424px;
+            x: 380px;
             y: 1px;
-            width: 96px;
+            width: 88px;
             height: 30px;
             border-radius: 15px;
             background: #0284c7dd;
             border-width: 1px;
             border-color: #7dd3fc;
 
-            Text {
-                text: "+ Add";
-                color: #ffffff;
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                SbIcon { y: 8px; width: 14px; height: 14px; name: "plus"; }
+                Text {
+                    text: "Add";
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
 
             TouchArea {
@@ -475,7 +549,7 @@ export component SuperbirdShell inherits Window {
 
         // Edit / Done toggle pill
         Rectangle {
-            x: 528px;
+            x: 476px;
             y: 1px;
             width: 76px;
             height: 30px;
@@ -499,11 +573,11 @@ export component SuperbirdShell inherits Window {
             }
         }
 
-        // Control Center pill
+        // Control Center pill: brightness, network, Bluetooth, clock
         Rectangle {
-            x: 612px;
+            x: 562px;
             y: 1px;
-            width: 140px;
+            width: 190px;
             height: 30px;
             border-radius: 15px;
             background: #161b26cc;
@@ -512,18 +586,28 @@ export component SuperbirdShell inherits Window {
 
             HorizontalLayout {
                 alignment: center;
-                spacing: 6px;
+                spacing: 12px;
 
+                SbIcon { y: 7px; width: 16px; height: 16px; name: "sun"; }
                 SbIcon {
-                    y: 8px;
-                    width: 14px;
-                    height: 14px;
-                    name: "sun";
+                    y: 7px;
+                    width: 16px;
+                    height: 16px;
+                    name: root.network_icon;
+                    tint: root.network_up ? #ffffff : #ffffff59;
+                }
+                SbIcon {
+                    y: 7px;
+                    width: 16px;
+                    height: 16px;
+                    name: "bluetooth";
+                    tint: root.bluetooth_on ? #ffffff : #ffffff59;
                 }
                 Text {
-                    text: root.brightness_pct + "% · " + root.clock_text;
+                    text: root.clock_text;
                     color: #ffffff;
-                    font-size: 12px;
+                    font-size: 13px;
+                    font-weight: 500;
                     vertical-alignment: center;
                 }
             }
@@ -797,13 +881,14 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // 5-App Floating Glass Dock (smoothly tucks in Edit Mode & lifts focused icon)
+    // 5-App Floating Glass Dock (data-driven from `dock_items`; lifts the focused icon,
+    // dims apps that are not installed, and marks a frozen background app with a dot)
     Rectangle {
-        x: 200px;
-        y: root.edit_mode ? 402px : 392px;
-        width: 400px;
-        height: 70px;
-        border-radius: 24px;
+        x: (800px - self.width) / 2;
+        y: root.edit_mode ? 404px : 392px;
+        width: 5 * 52px + 4 * 14px + 2 * 12px;
+        height: 76px;
+        border-radius: 26px;
         background: #161b26cc;
         border-width: 1px;
         border-color: #ffffff33;
@@ -811,38 +896,45 @@ export component SuperbirdShell inherits Window {
         animate y { duration: 200ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
         animate opacity { duration: 180ms; easing: ease-out; }
 
-        HorizontalLayout {
-            padding: 10px;
-            spacing: 14px;
-            alignment: center;
+        for item[idx] in root.dock_items: Rectangle {
+            property <bool> is_focused: !root.edit_mode && !root.cc_open && !root.picker_open && root.focused_index == (root.widgets.length + idx);
+            x: 12px + idx * (52px + 14px);
+            y: is_focused ? 4px : 9px;
+            width: 52px;
+            height: 52px;
+            border-radius: 15px;
+            background: item.bg;
+            opacity: item.installed ? 1.0 : 0.45;
+            border-width: is_focused ? 2.5px : 0px;
+            border-color: #ffffff;
+            animate y { duration: 140ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+            animate border-width { duration: 120ms; easing: ease-out; }
 
-            for app_label[idx] in ["Spotify", "Home", "Weather", "Cal", "Settings"]: Rectangle {
-                property <bool> is_focused: !root.edit_mode && !root.cc_open && !root.picker_open && root.focused_index == (root.widgets.length + idx);
-                y: is_focused ? 5px : 10px;
-                width: 62px;
-                height: 50px;
-                border-radius: 14px;
-                background: idx == 0 ? #1db954 : idx == 1 ? #f59e0b : idx == 2 ? #0ea5e9 : idx == 3 ? #e2e8f0 : #475569;
-                border-width: is_focused ? 2.5px : 0px;
-                border-color: #ffffff;
-                animate y { duration: 140ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-                animate border-width { duration: 120ms; easing: ease-out; }
-
-                Text {
-                    text: app_label;
-                    color: idx == 3 ? #0f172a : #ffffff;
-                    font-size: 11px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                TouchArea {
-                    enabled: !root.edit_mode;
-                    mouse-cursor: pointer;
-                    clicked => { root.launch_dock_app(idx); }
-                }
+            SbIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 26px;
+                height: 26px;
+                name: item.icon;
+                tint: item.fg;
             }
+
+            TouchArea {
+                enabled: !root.edit_mode;
+                mouse-cursor: pointer;
+                clicked => { root.launch_dock_app(idx); }
+            }
+        }
+
+        // Frozen / running app indicator under its icon
+        for item[idx] in root.dock_items: Rectangle {
+            x: 12px + idx * (52px + 14px) + (52px - self.width) / 2;
+            y: 66px;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: item.frozen ? #38bdf8 : #ffffffcc;
+            visible: item.frozen || item.running;
         }
     }
 

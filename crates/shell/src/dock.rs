@@ -1,0 +1,96 @@
+//! The 5-slot dock. Slots are pinned to first-party apps (matching top buttons 1–4 plus
+//! Settings). Both the rendered icons and the launch handler use [`dock_slots`], so what
+//! the user sees is always what launches.
+
+use superbird_protocol::AppManifest;
+use uuid::Uuid;
+
+/// Look of a pinned slot: (app id, fallback name, icon id, background ARGB, icon ARGB).
+const PINNED: [(&str, &str, &str, u32, u32); 5] = [
+    ("019a4f12-8b3c-7000-8000-000000000010", "Spotify", "music", 0xFF1DB954, 0xFFFFFFFF),
+    ("019a4f12-8b3c-7000-8000-000000000001", "Home", "home", 0xFFF59E0B, 0xFFFFFFFF),
+    ("019a4f12-8b3c-7000-8000-000000000002", "Weather", "cloud-sun", 0xFF0EA5E9, 0xFFFFFFFF),
+    ("019a4f12-8b3c-7000-8000-000000000003", "Calendar", "calendar", 0xFFF1F5F9, 0xFF0F172A),
+    ("019a4f12-8b3c-7000-8000-000000000004", "Settings", "settings", 0xFF475569, 0xFFFFFFFF),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DockSlot {
+    /// Installed app this slot launches; `None` if the pinned app is not installed.
+    pub app_id: Option<Uuid>,
+    pub name: String,
+    pub icon: &'static str,
+    pub bg: u32,
+    pub fg: u32,
+    pub frozen: bool,
+    pub running: bool,
+}
+
+pub fn dock_slots(apps: &[AppManifest], active_app_id: Option<Uuid>, app_frozen: bool) -> Vec<DockSlot> {
+    PINNED
+        .iter()
+        .map(|&(raw_id, fallback_name, icon, bg, fg)| {
+            let installed = Uuid::parse_str(raw_id)
+                .ok()
+                .and_then(|id| apps.iter().find(|a| a.id == id));
+            let app_id = installed.map(|a| a.id);
+            let is_active = app_id.is_some() && app_id == active_app_id;
+            DockSlot {
+                app_id,
+                name: installed.map_or_else(|| fallback_name.to_string(), |a| a.name.clone()),
+                icon,
+                bg,
+                fg,
+                frozen: is_active && app_frozen,
+                running: is_active && !app_frozen,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, name: &str) -> AppManifest {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": name, "version": "1.0.0", "icon": "assets/icon.png",
+            "app": { "entry": "app/index.html" }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pinned_slots_resolve_installed_apps_and_keep_order() {
+        let apps = vec![
+            app("019a4f12-8b3c-7000-8000-000000000002", "Weather"),
+            app("019a4f12-8b3c-7000-8000-000000000010", "Spotify"),
+        ];
+        let slots = dock_slots(&apps, None, false);
+        assert_eq!(slots.len(), 5);
+        assert_eq!(slots[0].icon, "music");
+        assert_eq!(slots[0].app_id, Some(apps[1].id));
+        assert_eq!(slots[2].app_id, Some(apps[0].id));
+        assert_eq!(slots[1].app_id, None, "Home is not installed");
+        assert_eq!(slots[1].name, "Home");
+    }
+
+    #[test]
+    fn active_app_is_marked_frozen_or_running() {
+        let spotify = app("019a4f12-8b3c-7000-8000-000000000010", "Spotify");
+        let id = spotify.id;
+        let apps = vec![spotify];
+        let frozen = dock_slots(&apps, Some(id), true);
+        assert!(frozen[0].frozen && !frozen[0].running);
+        let running = dock_slots(&apps, Some(id), false);
+        assert!(running[0].running && !running[0].frozen);
+        assert!(dock_slots(&apps, None, true).iter().all(|s| !s.frozen && !s.running));
+    }
+
+    #[test]
+    fn dock_icons_are_bundled() {
+        for (_, _, icon, _, _) in PINNED {
+            assert_eq!(crate::tree_layout::icon_id(icon), Some(icon));
+        }
+    }
+}

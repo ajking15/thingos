@@ -1,4 +1,5 @@
 mod builtin;
+mod dock;
 mod grid;
 mod ipc;
 mod state;
@@ -11,7 +12,8 @@ use std::rc::Rc;
 use anyhow::Result;
 use slint::{ModelRc, SharedString, VecModel};
 use superbird_protocol::{
-    DaemonEvent, HardwareButton, InputEvent, PressKind, ShellCommand, WidgetColor, WidgetTextStyle,
+    DaemonEvent, HardwareButton, InputEvent, NetworkLink, PressKind, ShellCommand, WidgetColor,
+    WidgetTextStyle,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::info;
@@ -42,10 +44,44 @@ fn prim_kind_id(k: PrimKind) -> i32 {
         PrimKind::Progress => 2,
         PrimKind::Toggle => 3,
         PrimKind::Button => 4,
+        PrimKind::Artwork => 5,
     }
 }
 
-fn to_ui_prim(p: Prim) -> UiPrim {
+thread_local! {
+    /// Last artwork file decoded for the shell: (path, image or `None` if it failed to load).
+    /// Avoids re-decoding the same file on every UI refresh.
+    static ARTWORK: RefCell<Option<(String, Option<slint::Image>)>> = const { RefCell::new(None) };
+}
+
+/// Decoded album art for `path` (the daemon's local cache file), if it loads.
+fn artwork_image(path: Option<&str>) -> Option<slint::Image> {
+    let path = path?;
+    ARTWORK.with(|cache| {
+        if let Some((cached, img)) = &*cache.borrow() {
+            if cached == path {
+                return img.clone();
+            }
+        }
+        let img = slint::Image::load_from_path(std::path::Path::new(path)).ok();
+        *cache.borrow_mut() = Some((path.to_string(), img.clone()));
+        img
+    })
+}
+
+/// Top bar network indicator: (icon id, label, link is up).
+fn network_badge(link: NetworkLink) -> (&'static str, &'static str, bool) {
+    match link {
+        NetworkLink::BtPan => ("globe", "Online via phone", true),
+        NetworkLink::Wifi => ("wifi", "Online via Wi-Fi", true),
+        NetworkLink::Other => ("globe", "Online", true),
+        NetworkLink::Usb => ("usb", "USB link", true),
+        NetworkLink::Offline => ("globe", "Offline", false),
+    }
+}
+
+fn to_ui_prim(p: Prim, art: &Option<slint::Image>) -> UiPrim {
+    let is_art = p.kind == PrimKind::Artwork;
     UiPrim {
         kind: prim_kind_id(p.kind),
         x: p.x,
@@ -61,12 +97,15 @@ fn to_ui_prim(p: Prim) -> UiPrim {
         value: p.value,
         active: p.active,
         action: SharedString::from(p.action),
+        has_image: is_art && art.is_some(),
+        image: if is_art { art.clone().unwrap_or_default() } else { slint::Image::default() },
     }
 }
 
 fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
     let time_str = ui.get_clock_text();
     let date_str = "Sun, Nov 22 · Next: OS Sync 2:00 PM";
+    let art = artwork_image(st.media.artwork_file.as_deref());
 
     let ui_widgets: Vec<UiWidget> = st
         .page_widgets()
@@ -76,7 +115,7 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
             let (cw, ch) = grid::content_px(w.size);
             let prims: Vec<UiPrim> = tree_layout::layout(&tree, cw, ch)
                 .into_iter()
-                .map(to_ui_prim)
+                .map(|p| to_ui_prim(p, &art))
                 .collect();
 
             UiWidget {
@@ -126,6 +165,26 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
         })
         .unwrap_or_default();
     ui.set_move_slots(ModelRc::new(VecModel::from(ui_slots)));
+
+    let ui_dock: Vec<UiDockItem> = dock::dock_slots(&st.apps, st.active_app_id, st.app_frozen)
+        .into_iter()
+        .map(|d| UiDockItem {
+            name: SharedString::from(d.name),
+            icon: SharedString::from(d.icon),
+            bg: slint::Color::from_argb_encoded(d.bg),
+            fg: slint::Color::from_argb_encoded(d.fg),
+            installed: d.app_id.is_some(),
+            frozen: d.frozen,
+            running: d.running,
+        })
+        .collect();
+    ui.set_dock_items(ModelRc::new(VecModel::from(ui_dock)));
+
+    let (net_icon, net_label, net_up) = network_badge(st.network);
+    ui.set_network_icon(SharedString::from(net_icon));
+    ui.set_network_label(SharedString::from(net_label));
+    ui.set_network_up(net_up);
+    ui.set_bluetooth_on(st.bluetooth_connected);
 
     ui.set_edit_mode(st.edit_mode);
     ui.set_picker_open(st.picker_open);
@@ -257,6 +316,10 @@ fn main() -> Result<()> {
                                     st.ram_used_mb = sys.ram_used_mb;
                                     st.ram_total_mb = sys.ram_total_mb;
                                     st.active_slot = sys.active_slot;
+                                    st.network = sys.network;
+                                    st.bluetooth_connected = sys.bluetooth_connected;
+                                    st.active_app_id = sys.active_app_id;
+                                    st.app_frozen = sys.app_frozen;
                                     changed = true;
                                 }
                                 DaemonEvent::WidgetUpdated(snap) => {
@@ -914,28 +977,25 @@ fn main() -> Result<()> {
         });
     }
 
-    // Dock app launcher (maps slots 0..4 to pinned first-party UUIDs with fallback to installed order)
+    // Dock app launcher: slots come from dock::dock_slots, the same list the dock renders.
     {
-        const PINNED_DOCK_IDS: [&str; 5] = [
-            "019a4f12-8b3c-7000-8000-000000000010", // Spotify
-            "019a4f12-8b3c-7000-8000-000000000001", // Home Assistant
-            "019a4f12-8b3c-7000-8000-000000000002", // Weather
-            "019a4f12-8b3c-7000-8000-000000000003", // Calendar
-            "019a4f12-8b3c-7000-8000-000000000004", // Settings
-        ];
+        let ui_weak = ui.as_weak();
         let state = state.clone();
         let ipc_tx = ipc_tx.clone();
         ui.on_launch_dock_app(move |idx| {
-            info!(dock_slot = idx, "Requested dock app launch via superbirdd IPC");
             let st = state.borrow();
-            let pinned_id = PINNED_DOCK_IDS
-                .get(idx as usize)
-                .and_then(|raw| uuid::Uuid::parse_str(raw).ok());
-            let target = pinned_id
-                .and_then(|id| st.apps.iter().find(|a| a.id == id))
-                .or_else(|| st.apps.get(idx as usize));
-            if let Some(app) = target {
-                let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id: app.id });
+            let slots = dock::dock_slots(&st.apps, st.active_app_id, st.app_frozen);
+            let Some(slot) = slots.get(idx as usize) else { return };
+            match slot.app_id {
+                Some(app_id) => {
+                    info!(dock_slot = idx, %app_id, "Launching dock app via superbirdd IPC");
+                    let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id });
+                }
+                None => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_toast_text(SharedString::from(format!("{} is not installed", slot.name)));
+                    }
+                }
             }
         });
     }

@@ -6,7 +6,7 @@ pub mod widget_tree;
 pub use app_manifest::{AppManifest, AppRuntimeKind, ConfigField, ConfigFieldType, Permission, WidgetDecl};
 pub use input::{HardwareButton, InputEvent, PressKind};
 pub use ipc::{
-    CastItem, CastMediaKind, CastState, DaemonEvent, MediaState, ShellCommand, SystemStatus,
+    CastItem, CastMediaKind, CastState, DaemonEvent, MediaState, NetworkLink, ShellCommand, SystemStatus,
     WidgetSnapshot,
 };
 pub use widget_tree::{WidgetColor, WidgetNode, WidgetSize, WidgetTextStyle};

@@ -123,7 +123,18 @@ pub enum WidgetNode {
         icon: Option<String>,
         action: String,
     },
+    /// Square album art of the track currently playing (placeholder when there is none).
+    /// It deliberately takes no path: the shell resolves it from its own media state, so
+    /// widgets can show artwork without being able to make the shell read arbitrary files.
+    Artwork {
+        #[serde(default = "default_artwork_size")]
+        size: u16,
+    },
     Spacer,
+}
+
+fn default_artwork_size() -> u16 {
+    64
 }
 
 fn default_text_style() -> WidgetTextStyle {
