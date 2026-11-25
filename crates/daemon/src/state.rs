@@ -81,6 +81,7 @@ impl Config {
     }
 }
 
+#[derive(Clone)]
 pub struct ActiveWidget {
     pub app_id: Uuid,
     pub widget_id: String,
@@ -102,6 +103,8 @@ pub struct DaemonState {
     pub slices: crate::lifecycle::psi::SliceMemory,
     /// Same controller as `AppState::display`; read synchronously for `display_on`.
     pub display: Arc<DisplayController>,
+    /// Live weather / next agenda item / clock text (see `today.rs`).
+    pub today: crate::today::Today,
 }
 
 /// Cheaply clonable handle shared by every HTTP/WebSocket handler.
@@ -137,6 +140,7 @@ impl AppState {
         let display = DisplayController::discover_default(initial_brightness);
         let inner = Arc::new(Mutex::new(DaemonState {
             display: display.clone(),
+            today: crate::today::Today::default(),
             lifecycle: AppLifecycleManager::new(),
             brightness_pct: initial_brightness,
             ram_used_mb: mem.map(|m| m.used_mb).unwrap_or(118),
@@ -396,6 +400,8 @@ impl AppState {
             DaemonEvent::AppsChanged { apps },
             DaemonEvent::MediaUpdated(st.media.clone()),
             DaemonEvent::SystemStatus(status_of(&st, bt)),
+            st.today.weather_event(),
+            st.today.agenda_event(),
         ];
         let ids: Vec<String> = st.widgets.keys().cloned().collect();
         for id in ids {
@@ -409,7 +415,16 @@ impl AppState {
     /// Renders a widget instance in a fresh 2 MiB QuickJS isolate. Never fails: render errors
     /// produce a native error tree so the shell can show what went wrong.
     fn render_locked(&self, st: &mut DaemonState, instance_id: &str) -> Option<WidgetSnapshot> {
-        let active = st.widgets.get(instance_id)?;
+        let stored = st.widgets.get(instance_id)?;
+        // First-party widgets (Weather, Calendar) render with live data merged into their state.
+        let mut live = stored.clone();
+        if let (Some(extra), Some(obj)) = (
+            crate::today::widget_live_state(stored.app_id, &st.today),
+            live.state.as_object_mut(),
+        ) {
+            obj.extend(extra);
+        }
+        let active = &live;
         let tree = match self.render_tree(active) {
             Ok(tree) => tree,
             Err(err) => {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use superbird_protocol::{
-    AppManifest, MediaState, NetworkLink, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
+    AgendaItem, AppManifest, MediaState, NetworkLink, WeatherState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
     WidgetTextStyle,
 };
 use uuid::Uuid;
@@ -79,6 +79,9 @@ pub struct MoveSlot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedLayout {
     widgets: Vec<PlacedWidget>,
+    /// Chosen wallpaper (`wallpaper::Wallpaper::key`); absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wallpaper: Option<String>,
 }
 
 pub struct HomescreenState {
@@ -100,6 +103,12 @@ pub struct HomescreenState {
     pub network: NetworkLink,
     /// False while the daemon reports the backlight off.
     pub display_on: bool,
+    /// Live weather / today's next agenda item from superbirdd.
+    pub weather: Option<WeatherState>,
+    pub weather_note: Option<String>,
+    pub next_event: Option<AgendaItem>,
+    /// Persisted wallpaper choice (`wallpaper::Wallpaper::key`).
+    pub wallpaper: Option<String>,
     pub bluetooth_connected: bool,
     /// App running in (or frozen in) `app-runtime.slice`, for the dock indicator.
     pub active_app_id: Option<Uuid>,
@@ -115,9 +124,10 @@ pub struct HomescreenState {
 
 impl HomescreenState {
     pub fn new(state_path: Option<PathBuf>) -> Self {
-        let widgets = state_path
-            .as_deref()
-            .and_then(load_layout)
+        let persisted = state_path.as_deref().and_then(load_persisted);
+        let wallpaper = persisted.as_ref().and_then(|p| p.wallpaper.clone());
+        let widgets = persisted
+            .map(|p| p.widgets)
             .filter(|w| !w.is_empty())
             .unwrap_or_else(default_layout);
 
@@ -145,6 +155,10 @@ impl HomescreenState {
             active_slot: "A".into(),
             network: NetworkLink::Offline,
             display_on: true,
+            weather: None,
+            weather_note: Some("Connecting to ThingOS…".into()),
+            next_event: None,
+            wallpaper,
             bluetooth_connected: false,
             active_app_id: None,
             app_frozen: false,
@@ -171,6 +185,7 @@ impl HomescreenState {
         }
         let payload = PersistedLayout {
             widgets: self.widgets.clone(),
+            wallpaper: self.wallpaper.clone(),
         };
         if let Ok(raw) = serde_json::to_string_pretty(&payload) {
             let _ = fs::write(path, raw);
@@ -225,6 +240,8 @@ impl HomescreenState {
                     time,
                     date,
                     media: &self.media,
+                    weather: self.weather.as_ref(),
+                    weather_note: self.weather_note.as_deref(),
                 };
                 builtin.render(&ctx, w.size)
             }
@@ -583,10 +600,8 @@ fn nearest_free(pref_col: u8, pref_row: u8, size: WidgetSize, occupied: &[Rect])
         })
 }
 
-fn load_layout(path: &Path) -> Option<Vec<PlacedWidget>> {
-    let raw = fs::read_to_string(path).ok()?;
-    let parsed: PersistedLayout = serde_json::from_str(&raw).ok()?;
-    Some(parsed.widgets)
+fn load_persisted(path: &Path) -> Option<PersistedLayout> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
 pub fn default_layout() -> Vec<PlacedWidget> {

@@ -7,6 +7,7 @@ mod media;
 mod ota;
 mod server;
 mod state;
+mod today;
 
 use anyhow::{Context, Result};
 use superbird_protocol::WidgetSize;
@@ -71,6 +72,7 @@ async fn main() -> Result<()> {
         warn!(%err, "Failed confirming A/B OTA boot health");
     }
     state.start_hardware_services();
+    today::spawn(state.clone());
 
     if let Some(app_listener) = app_listener {
         let app_router = server::app_runtime_router(state.clone());

@@ -115,6 +115,8 @@ Goal: the device looks like the prototype render.
 (branches `claude/superbird-tvos-analysis-6e2853` and `claude/shell-visuals`). 2.10 (motion
 pass on device) remains. Follow-ups found along the way:
 
+- ~~**Remember the chosen wallpaper.**~~ Done: manual choices are saved in the homescreen
+  state file (auto-rotation does not write).
 - ~~**Touch should count as activity.**~~ Done: the shell watches touch/pointer events
   (Slint winit hook, `crates/shell/src/activity.rs`) and sends a throttled
   `ShellCommand::UserActivity`; a touch on a sleeping screen only wakes it. Still to confirm
@@ -129,12 +131,12 @@ pass on device) remains. Follow-ups found along the way:
 | Task | Change | Size |
 |---|---|---|
 | 3.1 | **First-boot onboarding.** No keyboard and no Wi-Fi: pair the phone over Bluetooth, enable PAN tethering, then show a QR code that opens a setup page served by the daemon (reachable over the tether or USB-NCM) for timezone, location and Spotify login | L |
-| 3.2 | Weather: daemon-side fetch + cache from the chosen provider using configured location; built-in widget reads it | M |
-| 3.3 | Calendar: next-event line in the clock widget, agenda widget from the chosen source | M |
+| 3.2 | ~~Weather: daemon-side fetch + cache from the chosen provider using configured location; built-in widget reads it~~ **Done** (Open-Meteo, city from the Weather app config; also feeds the Weather app's widget) | M |
+| 3.3 | Calendar: next-event line in the clock widget, agenda widget from the chosen source. **Partly done:** next event comes from the agenda entered in the Calendar app; an external source (ICS / CalDAV / Google) is still open | M |
 | 3.4 | Spotify: PKCE login via the QR flow; Now Playing from Web API when online, AVRCP when only BT is available | M |
 | 3.5 | Home Assistant: URL + token via config; lights/climate widgets live | S |
 | 3.6 | Bluetooth pairing UI (discoverable toggle exists at `/api/bluetooth/discoverable`) | S |
-| 3.7 | Timezone / NTP / 12–24 h setting so the clock is correct | S |
+| 3.7 | Timezone / NTP / 12–24 h setting so the clock is correct. **Partly done:** live local clock and `SUPERBIRD_CLOCK_24H`; setting the time zone and NTP on device remain | S |
 
 ## Phase 4: Performance and memory budget (on device)
 

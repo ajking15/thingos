@@ -87,6 +87,14 @@ pub enum Wallpaper {
 }
 
 impl Wallpaper {
+    /// Stable identifier for persisting the choice: `builtin:<name>` or the photo's path.
+    pub fn key(&self) -> String {
+        match self {
+            Wallpaper::Builtin(i) => format!("builtin:{}", SCENES[*i % SCENES.len()].name),
+            Wallpaper::File(p) => p.display().to_string(),
+        }
+    }
+
     pub fn name(&self) -> String {
         match self {
             Wallpaper::Builtin(i) => SCENES[*i % SCENES.len()].name.to_string(),
@@ -370,6 +378,17 @@ mod tests {
         assert_eq!(w, 1080);
         assert_eq!(h, 648);
         assert_eq!(y, (1920 - 648) / 2);
+    }
+
+    #[test]
+    fn keys_are_stable_and_distinct() {
+        let list = discover(None);
+        let keys: Vec<String> = list.iter().map(Wallpaper::key).collect();
+        assert_eq!(keys[0], "builtin:Big Sur Dusk");
+        let mut dedup = keys.clone();
+        dedup.dedup();
+        assert_eq!(dedup.len(), keys.len());
+        assert_eq!(Wallpaper::File("/w/lake.jpg".into()).key(), "/w/lake.jpg");
     }
 
     #[test]
