@@ -113,9 +113,13 @@ Goal: the device looks like the prototype render.
 
 **Phone setup follow-ups (3.1), needed before it works on a device:**
 
-- **Image:** `tzdata` installed and `/etc/localtime` writable (prod rootfs is read-only) so
-  `timedatectl set-timezone` works; a systemd-networkd `.network` file giving `bnep*` DHCP;
-  `bluetoothd` running with the BCM20703A2 firmware loaded.
+- ~~**Image prerequisites.**~~ Done on `claude/image-bringup`: kernel `CONFIG_BT_BNEP=y`
+  and DHCP on `bnep*` added. Already provided by meta-superbird: `tzdata`, a writable time
+  zone for `timedatectl` (`superbird-timezone`), BCM20703A2 bring-up (`superbird-bluetooth`),
+  BlueZ network profiles, systemd networkd/resolved/timedated.
+- ~~**Clock follows a time zone change live.**~~ Done: shell and daemon read the offset via
+  `tzset`/`localtime_r` (chrono's `Local` misses the device's symlink layout); verified on
+  Linux with the device's `/etc/localtime` chain.
 - **Verify on real phones** that the phone can open the device's address on its own hotspot
   (iPhone Personal Hotspot and Android Bluetooth tethering). If not, fall back to
   `SUPERBIRD_SETUP_HOST=thingos.local` over USB.
