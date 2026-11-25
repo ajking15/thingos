@@ -489,6 +489,15 @@ export component SuperbirdShell inherits Window {
     in property <[UiWidget]> widgets: [];
     in property <[UiCatalogItem]> catalog_items: [];
     in property <[UiDockItem]> dock_items: [];
+    // First-boot phone setup overlay (step: 0 pair, 1 connect, 2 finish on phone)
+    in-out property <bool> onboarding_visible: false;
+    in-out property <int> onboarding_step: 0;
+    in-out property <string> onboarding_device: "";
+    in-out property <string> onboarding_phone: "";
+    in-out property <string> onboarding_passkey: "";
+    in-out property <string> onboarding_url: "";
+    in-out property <string> onboarding_code: "";
+    in-out property <image> onboarding_qr;
     // App Library (slide-up drawer)
     in property <[UiAppTile]> library_items: [];
     in-out property <bool> library_open: false;
@@ -532,6 +541,9 @@ export component SuperbirdShell inherits Window {
     callback cc_activate(int);
     callback free_ram();
     callback next_wallpaper();
+    // First-boot phone setup
+    callback onboarding_answer(bool);
+    callback onboarding_skip();
 
     // Wallpaper (two layers crossfade) + legibility scrim
     Image {
@@ -558,6 +570,12 @@ export component SuperbirdShell inherits Window {
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
         key-pressed(event) => {
+            if (root.onboarding_visible) {
+                if (root.onboarding_passkey != "" && event.text == Key.Return) { root.onboarding_answer(true); return accept; }
+                if (root.onboarding_passkey != "" && event.text == Key.Escape) { root.onboarding_answer(false); return accept; }
+                if (event.text == "k" || event.text == "K") { root.onboarding_skip(); return accept; }
+                return accept;
+            }
             if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
                 root.dial_spin(1);
                 return accept;
@@ -1684,6 +1702,305 @@ export component SuperbirdShell inherits Window {
                 font-size: 12px;
                 font-weight: 700;
                 vertical-alignment: center;
+            }
+        }
+    }
+
+    // First-boot phone setup: Pair -> Connect -> Finish on phone (QR code)
+    if root.onboarding_visible: Rectangle {
+        width: 800px;
+        height: 480px;
+
+        GlassFill {
+            width: parent.width;
+            height: parent.height;
+            tint: #0b0e15e0;
+        }
+        // Swallow touches meant for the home screen underneath.
+        TouchArea {}
+
+        Text {
+            x: 28px;
+            y: 26px;
+            text: "Welcome to ThingOS";
+            color: #ffffff;
+            font-size: 26px;
+            font-weight: 700;
+        }
+        Text {
+            x: 28px;
+            y: 62px;
+            text: "Let's set up your Car Thing with your phone.";
+            color: #ffffffa6;
+            font-size: 13px;
+        }
+
+        // Steps
+        for st[i] in [
+            { title: "Pair your phone", sub: "Over Bluetooth" },
+            { title: "Connect to the internet", sub: "Phone hotspot over Bluetooth" },
+            { title: "Finish on your phone", sub: "Scan the code" },
+        ]: Rectangle {
+            property <bool> current: root.onboarding_step == i;
+            property <bool> done: root.onboarding_step > i;
+            x: 28px;
+            y: 112px + i * 76px;
+            width: 300px;
+            height: 64px;
+            border-radius: 16px;
+            background: current ? #ffffff17 : transparent;
+            border-width: current ? 1px : 0px;
+            border-color: #ffffff29;
+
+            Rectangle {
+                x: 12px;
+                y: 16px;
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: done ? #34d39933 : current ? #38bdf8 : #ffffff1a;
+                if done: SbIcon { x: 8px; y: 8px; width: 16px; height: 16px; name: "check"; tint: #34d399; }
+                if !done: Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: i + 1;
+                    color: current ? #08121e : #ffffff99;
+                    font-size: 14px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                x: 56px;
+                y: 13px;
+                text: st.title;
+                color: current || done ? #ffffff : #ffffff8c;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Text {
+                x: 56px;
+                y: 34px;
+                text: st.sub;
+                color: #ffffff80;
+                font-size: 12px;
+            }
+        }
+
+        // Skip (touch / K in host dev)
+        Text {
+            x: 40px;
+            y: 438px;
+            text: "Skip setup";
+            color: skip-ta.has-hover ? #ffffffcc : #ffffff73;
+            font-size: 12px;
+            skip-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.onboarding_skip(); }
+            }
+        }
+
+        // Step content panel
+        Rectangle {
+            x: 356px;
+            y: 100px;
+            width: 416px;
+            height: 344px;
+            border-radius: 24px;
+            background: transparent;
+            border-width: 1px;
+            border-color: #ffffff29;
+
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: 23px;
+                tint: #161b26b3;
+                under: #0b0e15e0;
+            }
+
+            // 1. Pair: waiting for the phone
+            if root.onboarding_step == 0 && root.onboarding_passkey == "": Rectangle {
+                SbIcon { x: 28px; y: 36px; width: 44px; height: 44px; name: "bluetooth"; tint: #38bdf8; }
+                Text {
+                    x: 28px;
+                    y: 104px;
+                    width: 360px;
+                    text: "On your phone, open Settings → Bluetooth and choose:";
+                    color: #ffffffcc;
+                    font-size: 15px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 28px;
+                    y: 160px;
+                    text: root.onboarding_device;
+                    color: #7dd3fc;
+                    font-size: 30px;
+                    font-weight: 700;
+                }
+                Text {
+                    x: 28px;
+                    y: 264px;
+                    width: 360px;
+                    text: "Keep this screen open. You'll be asked to confirm a code.";
+                    color: #ffffff80;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            // 1b. Pair: confirm the passkey
+            if root.onboarding_passkey != "": Rectangle {
+                Text {
+                    x: 28px;
+                    y: 36px;
+                    width: 360px;
+                    text: "Does your phone show this code?";
+                    color: #ffffffcc;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: 28px;
+                    y: 84px;
+                    text: root.onboarding_passkey;
+                    color: #ffffff;
+                    font-size: 52px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                }
+                for ans[k] in [
+                    { label: "Yes, pair", hint: "Click the dial", yes: true },
+                    { label: "No", hint: "Press Back", yes: false },
+                ]: Rectangle {
+                    x: 28px + k * 184px;
+                    y: 214px;
+                    width: 172px;
+                    height: 72px;
+                    border-radius: 16px;
+                    background: ans.yes ? #38bdf8 : #ffffff1f;
+                    Text {
+                        y: 14px;
+                        width: parent.width;
+                        text: ans.label;
+                        color: ans.yes ? #08121e : #ffffff;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        y: 40px;
+                        width: parent.width;
+                        text: ans.hint;
+                        color: ans.yes ? #08121ecc : #ffffff99;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.onboarding_answer(ans.yes); }
+                    }
+                }
+            }
+
+            // 2. Connect: phone paired, waiting for its hotspot
+            if root.onboarding_step == 1 && root.onboarding_passkey == "": Rectangle {
+                SbIcon { x: 28px; y: 36px; width: 44px; height: 44px; name: "globe"; tint: #38bdf8; }
+                Text {
+                    x: 28px;
+                    y: 100px;
+                    width: 360px;
+                    text: "Paired with " + root.onboarding_phone;
+                    color: #34d399;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    x: 28px;
+                    y: 132px;
+                    width: 360px;
+                    text: "Now share your phone's internet over Bluetooth:\n• iPhone: Settings → Personal Hotspot → Allow Others to Join\n• Android: Settings → Hotspot & tethering → Bluetooth tethering";
+                    color: #ffffffcc;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 28px;
+                    y: 290px;
+                    text: "Waiting for internet…";
+                    color: #ffffff80;
+                    font-size: 12px;
+                }
+            }
+
+            // 3. Finish on phone: QR code to the setup page
+            if root.onboarding_step == 2: Rectangle {
+                Rectangle {
+                    x: 24px;
+                    y: 24px;
+                    width: 200px;
+                    height: 200px;
+                    border-radius: 12px;
+                    background: #ffffff;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.onboarding_qr;
+                        image-fit: contain;
+                        image-rendering: pixelated;
+                    }
+                }
+                Text {
+                    x: 244px;
+                    y: 32px;
+                    width: 150px;
+                    text: "Scan with your phone's camera";
+                    color: #ffffff;
+                    font-size: 16px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 244px;
+                    y: 96px;
+                    width: 150px;
+                    text: "Pick your time zone and weather city, then tap Finish.";
+                    color: #ffffffa6;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 244px;
+                    y: 176px;
+                    text: "CODE";
+                    color: #ffffff80;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: 244px;
+                    y: 192px;
+                    text: root.onboarding_code;
+                    color: #7dd3fc;
+                    font-size: 24px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                }
+                Text {
+                    x: 24px;
+                    y: 250px;
+                    width: 368px;
+                    text: "Or open " + root.onboarding_url;
+                    color: #ffffff80;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
             }
         }
     }

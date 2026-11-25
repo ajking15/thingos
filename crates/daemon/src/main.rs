@@ -4,6 +4,7 @@ mod input;
 mod installer;
 mod lifecycle;
 mod media;
+mod onboarding;
 mod ota;
 mod server;
 mod state;
@@ -73,6 +74,7 @@ async fn main() -> Result<()> {
     }
     state.start_hardware_services();
     today::spawn(state.clone());
+    state.start_onboarding();
 
     if let Some(app_listener) = app_listener {
         let app_router = server::app_runtime_router(state.clone());

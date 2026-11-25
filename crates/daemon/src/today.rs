@@ -92,6 +92,20 @@ pub fn weather_config(apps_dir: &Path) -> Option<WeatherConfig> {
     Some(WeatherConfig { city, unit })
 }
 
+/// Sets the Weather app's `city` and `units` (keeping any other config keys).
+pub fn write_weather_config(apps_dir: &Path, city: &str, unit: &str) -> std::io::Result<()> {
+    let path = app_store(apps_dir, WEATHER_APP_ID, "config.json");
+    let mut cfg = read_json(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    cfg.insert("city".into(), json!(city));
+    cfg.insert("units".into(), json!(normalize_unit(Some(unit))));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(cfg))?)
+}
+
 /// Today's agenda as saved by the Calendar app (empty when nothing was saved).
 pub fn read_agenda(apps_dir: &Path) -> Vec<AgendaItem> {
     read_json(&app_store(apps_dir, CALENDAR_APP_ID, "kv.json"))

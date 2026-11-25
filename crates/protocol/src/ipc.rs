@@ -77,6 +77,35 @@ pub struct WeatherState {
     pub icon: String,
 }
 
+/// First-boot setup. The Car Thing has no keyboard and no Wi-Fi, so the phone provides both:
+/// internet over Bluetooth tethering, and a setup page opened from a QR code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingStep {
+    /// Waiting for a phone to pair over Bluetooth.
+    PairPhone,
+    /// Phone paired; waiting for its Bluetooth tethering (or any network) to come up.
+    ConnectInternet,
+    /// Network is up; the user finishes on the phone via the QR code.
+    FinishOnPhone,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingState {
+    pub step: OnboardingStep,
+    /// Bluetooth name the phone should pick, e.g. "ThingOS-4F2A".
+    pub device_name: String,
+    /// Paired phone's name, once known.
+    pub phone_name: Option<String>,
+    /// Passkey to compare with the phone while a pairing request waits for confirmation.
+    pub passkey: Option<u32>,
+    /// Setup page URL encoded in the QR code (includes the one-time code).
+    pub setup_url: Option<String>,
+    /// One-time code that authorizes the setup page; shown so it can be typed if needed.
+    pub setup_code: String,
+}
+
 /// One entry of the Calendar app's agenda for today.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgendaItem {
@@ -142,6 +171,8 @@ pub enum DaemonEvent {
     },
     /// Next agenda item today from the Calendar app (`None` when nothing is left today).
     AgendaUpdated { next: Option<AgendaItem> },
+    /// First-boot setup progress; `step == Done` once complete.
+    OnboardingUpdated(OnboardingState),
     WidgetUpdated(WidgetSnapshot),
     AppsChanged { apps: Vec<AppManifest> },
     /// A `.ctapp` bundle was (re)installed via `POST /api/apps/install`.
@@ -180,6 +211,10 @@ pub enum ShellCommand {
     /// The user touched the screen (or used a mouse/keyboard in host dev). Resets the
     /// display idle timer and wakes a dimmed or sleeping screen. Throttled by the shell.
     UserActivity,
+    /// Answer to an on-screen Bluetooth pairing confirmation (passkey match).
+    ConfirmPairing { accept: bool },
+    /// Skip first-boot setup (it can be re-run later).
+    SkipOnboarding,
 }
 
 fn default_true() -> bool {
