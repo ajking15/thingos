@@ -25,6 +25,8 @@ use crate::tree_layout::{Prim, PrimKind};
 slint::include_modules!();
 
 const DOCK_SLOTS: i32 = 5;
+/// Control Center rows reachable with the dial (2 sliders + 4 actions).
+const CC_ROWS: i32 = 6;
 
 fn color_id(c: WidgetColor) -> i32 {
     match c {
@@ -180,6 +182,28 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
         .collect();
     ui.set_dock_items(ModelRc::new(VecModel::from(ui_dock)));
 
+    let ui_library: Vec<UiAppTile> = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen)
+        .into_iter()
+        .map(|t| UiAppTile {
+            name: SharedString::from(t.name),
+            icon: SharedString::from(t.icon),
+            letter: SharedString::from(t.letter),
+            bg: slint::Color::from_argb_encoded(t.bg),
+            fg: slint::Color::from_argb_encoded(t.fg),
+            frozen: t.frozen,
+            running: t.running,
+        })
+        .collect();
+    ui.set_library_items(ModelRc::new(VecModel::from(ui_library)));
+
+    ui.set_volume_pct(st.media.volume_pct as i32);
+    ui.set_free_ram_enabled(st.active_app_id.is_some());
+    ui.set_ram_used_mb(st.ram_used_mb as i32);
+    ui.set_ram_total_mb(st.ram_total_mb as i32);
+    ui.set_ram_daemon_mb(st.ram_daemon_mb as i32);
+    ui.set_ram_shell_mb(st.ram_shell_mb as i32);
+    ui.set_ram_app_mb(st.ram_app_mb as i32);
+
     let (net_icon, net_label, net_up) = network_badge(st.network);
     ui.set_network_icon(SharedString::from(net_icon));
     ui.set_network_label(SharedString::from(net_label));
@@ -315,6 +339,9 @@ fn main() -> Result<()> {
                                     st.brightness_pct = sys.brightness_pct;
                                     st.ram_used_mb = sys.ram_used_mb;
                                     st.ram_total_mb = sys.ram_total_mb;
+                                    st.ram_daemon_mb = sys.ram_daemon_mb;
+                                    st.ram_shell_mb = sys.ram_shell_mb;
+                                    st.ram_app_mb = sys.ram_app_mb;
                                     st.active_slot = sys.active_slot;
                                     st.network = sys.network;
                                     st.bluetooth_connected = sys.bluetooth_connected;
@@ -420,6 +447,7 @@ fn main() -> Result<()> {
                                             st.picker_open = false;
                                             st.moving_instance_id = None;
                                             ui.set_cc_open(false);
+                                            ui.set_library_open(false);
                                             changed = true;
                                         }
                                         _ => {}
@@ -453,8 +481,99 @@ fn main() -> Result<()> {
         ui.on_toggle_cc(move || {
             *idle_ticks.borrow_mut() = 0;
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_cc_open(!ui.get_cc_open());
+                let open = !ui.get_cc_open();
+                ui.set_cc_open(open);
+                if open {
+                    ui.set_cc_focus(0);
+                    ui.set_cc_adjusting(false);
+                    ui.set_library_open(false);
+                }
             }
+        });
+    }
+
+    // App Library drawer
+    {
+        let ui_weak = ui.as_weak();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_open_library(move || {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_cc_open(false);
+                ui.set_library_focus_index(0);
+                ui.set_library_open(true);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_library(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_open(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_launch_library_app(move |idx| {
+            let st = state.borrow();
+            let tiles = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen);
+            if let Some(tile) = tiles.get(idx.max(0) as usize) {
+                info!(app_id = %tile.app_id, "Launching app from App Library");
+                let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id: tile.app_id });
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_library_open(false);
+                }
+            }
+        });
+    }
+
+    // Control Center actions (row index = cc_focus): 0 brightness, 1 volume (toggle dial
+    // adjust mode), 2 edit home, 3 free RAM, 4 StandBy, 5 sleep.
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_cc_activate(move |row| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_cc_focus(row);
+            match row {
+                0 | 1 => ui.set_cc_adjusting(!ui.get_cc_adjusting()),
+                2 => {
+                    ui.set_cc_open(false);
+                    ui.invoke_toggle_edit_mode();
+                }
+                3 => ui.invoke_free_ram(),
+                4 => {
+                    ui.set_cc_open(false);
+                    ui.invoke_toggle_standby();
+                }
+                5 => {
+                    ui.set_cc_open(false);
+                    ui.invoke_sleep_display();
+                }
+                _ => {}
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_free_ram(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st = state.borrow();
+            let Some(app_id) = st.active_app_id else {
+                ui.set_toast_text(SharedString::from("No background app to close"));
+                return;
+            };
+            let name = st
+                .apps
+                .iter()
+                .find(|a| a.id == app_id)
+                .map_or_else(|| "app".to_string(), |a| a.name.clone());
+            let _ = ipc_tx.send(ShellCommand::EvictActiveApp);
+            ui.set_toast_text(SharedString::from(format!("Closed {name} · RAM freed")));
         });
     }
     {
@@ -800,6 +919,7 @@ fn main() -> Result<()> {
         let state = state.clone();
         let idle_ticks = idle_ticks.clone();
         let volume_scrub = volume_scrub.clone();
+        let ipc_tx = ipc_tx.clone();
         ui.on_dial_spin(move |delta| {
             *idle_ticks.borrow_mut() = 0;
             if let Some(ui) = ui_weak.upgrade() {
@@ -811,14 +931,35 @@ fn main() -> Result<()> {
                     ui.invoke_adjust_volume(delta * 4);
                     return;
                 }
-                // 1. Control Center open -> smooth brightness scrub in 5% increments
+                // 1. Control Center open -> move between rows, or scrub the slider being adjusted
                 if ui.get_cc_open() {
-                    let next = (ui.get_brightness_pct() + delta * 5).clamp(10, 100);
-                    ui.invoke_set_brightness(next);
+                    if ui.get_cc_adjusting() {
+                        if ui.get_cc_focus() == 0 {
+                            let next = (ui.get_brightness_pct() + delta * 5).clamp(10, 100);
+                            ui.invoke_set_brightness(next);
+                        } else {
+                            let mut st = state.borrow_mut();
+                            let next = (st.media.volume_pct as i32 + delta * 4).clamp(0, 100) as u8;
+                            st.media.volume_pct = next;
+                            ui.set_volume_pct(next as i32);
+                            let _ = ipc_tx.send(ShellCommand::SetVolume { pct: next });
+                        }
+                    } else {
+                        ui.set_cc_focus((ui.get_cc_focus() + delta).rem_euclid(CC_ROWS));
+                    }
                     return;
                 }
 
                 let mut st = state.borrow_mut();
+
+                // App Library open -> move through the app grid
+                if ui.get_library_open() {
+                    let count = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen).len() as i32;
+                    if count > 0 {
+                        ui.set_library_focus_index((ui.get_library_focus_index() + delta).rem_euclid(count));
+                    }
+                    return;
+                }
                 // 2. Add Widget Picker open -> scroll through catalog items
                 if st.picker_open {
                     let count = st.catalog().len() as i32;
@@ -894,7 +1035,11 @@ fn main() -> Result<()> {
                     return;
                 }
                 if ui.get_cc_open() {
-                    ui.set_cc_open(false);
+                    ui.invoke_cc_activate(ui.get_cc_focus());
+                    return;
+                }
+                if ui.get_library_open() {
+                    ui.invoke_launch_library_app(ui.get_library_focus_index());
                     return;
                 }
 
@@ -959,7 +1104,15 @@ fn main() -> Result<()> {
                     return;
                 }
                 if ui.get_cc_open() {
-                    ui.set_cc_open(false);
+                    if ui.get_cc_adjusting() {
+                        ui.set_cc_adjusting(false);
+                    } else {
+                        ui.set_cc_open(false);
+                    }
+                    return;
+                }
+                if ui.get_library_open() {
+                    ui.set_library_open(false);
                     return;
                 }
                 let mut st = state.borrow_mut();
@@ -972,6 +1125,10 @@ fn main() -> Result<()> {
                 } else if st.edit_mode {
                     st.edit_mode = false;
                     sync_ui(&ui, &st);
+                } else {
+                    // Back on the plain home screen opens the App Library (as in the prototype).
+                    drop(st);
+                    ui.invoke_open_library();
                 }
             }
         });

@@ -24,6 +24,15 @@ just build-apps
 just push-app packages/apps/home-assistant
 ```
 
+**Simulating hardware input in host dev.** Start the daemon with `SUPERBIRD_DEV_INPUT=1` to enable
+`POST /api/dev/input`, which forwards an `InputEvent` to the shell exactly like a real button press or
+dial tick (it is disabled otherwise and never enabled on device):
+
+```bash
+curl -X POST localhost:8891/api/dev/input -H 'content-type: application/json' -d '{"type":"button","button":"back","kind":"short"}'
+curl -X POST localhost:8891/api/dev/input -H 'content-type: application/json' -d '{"type":"dial_rotate","delta":1}'
+```
+
 See [docs/BUILDING_APPS.md](docs/BUILDING_APPS.md) for the full App & Widget Developer Guide (`manifest.json`, `@superbird/sdk`, QuickJS `WidgetNode` schema, and hot-reload workflow).
 
 ## Media Bridges (BlueZ AVRCP + Spotify Web API)

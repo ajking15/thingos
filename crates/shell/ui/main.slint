@@ -51,6 +51,17 @@ export struct UiDockItem {
     running: bool,
 }
 
+export struct UiAppTile {
+    name: string,
+    // SbIcon id; empty -> show `letter`
+    icon: string,
+    letter: string,
+    bg: color,
+    fg: color,
+    frozen: bool,
+    running: bool,
+}
+
 export struct UiCatalogItem {
     catalog_id: string,
     app_name: string,
@@ -395,6 +406,20 @@ export component SuperbirdShell inherits Window {
     in property <[UiWidget]> widgets: [];
     in property <[UiCatalogItem]> catalog_items: [];
     in property <[UiDockItem]> dock_items: [];
+    // App Library (slide-up drawer)
+    in property <[UiAppTile]> library_items: [];
+    in-out property <bool> library_open: false;
+    in-out property <int> library_focus_index: 0;
+    // Control Center: dial focus row and whether the dial is scrubbing that row's slider
+    in-out property <int> cc_focus: 0;
+    in-out property <bool> cc_adjusting: false;
+    in-out property <int> volume_pct: 68;
+    in-out property <bool> free_ram_enabled: false;
+    in-out property <int> ram_used_mb: 118;
+    in-out property <int> ram_total_mb: 512;
+    in-out property <int> ram_daemon_mb: 0;
+    in-out property <int> ram_shell_mb: 0;
+    in-out property <int> ram_app_mb: 0;
     in property <[UiMoveSlot]> move_slots: [];
 
     callback dial_spin(int);
@@ -418,6 +443,11 @@ export component SuperbirdShell inherits Window {
     callback remove_widget(string);
     callback add_catalog_widget(string);
     callback launch_dock_app(int);
+    callback open_library();
+    callback close_library();
+    callback launch_library_app(int);
+    callback cc_activate(int);
+    callback free_ram();
 
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
@@ -456,6 +486,10 @@ export component SuperbirdShell inherits Window {
             if (event.text == "4") { root.launch_dock_app(3); return accept; }
             if (event.text == "5") { root.toggle_cc(); return accept; }
             if (event.text == "s" || event.text == "S") { root.toggle_standby(); return accept; }
+            if (event.text == "d" || event.text == "D") {
+                if (root.library_open) { root.close_library(); } else { root.open_library(); }
+                return accept;
+            }
             if (event.text == "[" || event.text == "]") {
                 root.set_page(root.active_page == 0 ? 1 : 0);
                 return accept;
@@ -938,27 +972,150 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // Animated Toast notification pill (slides up & fades smoothly)
+    // Dock grabber: opens the App Library (also Back on the home screen, or the D key)
+    if !root.edit_mode: Rectangle {
+        x: (800px - self.width) / 2;
+        y: 380px;
+        width: grab-ta.has-hover ? 64px : 48px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: grab-ta.has-hover ? #ffffffd9 : #ffffff7a;
+        animate width { duration: 160ms; easing: ease-out; }
+
+        grab-ta := TouchArea {
+            y: -8px;
+            height: 21px;
+            mouse-cursor: pointer;
+            clicked => { root.open_library(); }
+        }
+    }
+
+    // App Library: slide-up drawer with every installed app (dial to choose, click to open)
     Rectangle {
-        x: 230px;
-        y: root.toast_text != "" ? 354px : 382px;
-        width: 340px;
-        height: 28px;
-        border-radius: 14px;
-        background: #0f172aee;
-        border-width: 1px;
-        border-color: #38bdf888;
-        opacity: root.toast_text != "" ? 1.0 : 0.0;
-        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-        animate opacity { duration: 160ms; easing: ease-out; }
+        x: 0px;
+        y: root.library_open ? 0px : 480px;
+        width: 800px;
+        height: 480px;
+        background: #0c0f16; // opaque: no backdrop blur on device (see Phase 2.4)
+        animate y { duration: 300ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+        if root.library_open: TouchArea {}
 
         Text {
-            text: root.toast_text;
-            color: #e0f2fe;
+            x: 28px;
+            y: 20px;
+            text: "App Library";
+            color: #ffffff;
+            font-size: 22px;
+            font-weight: 700;
+        }
+        Text {
+            x: 28px;
+            y: 50px;
+            text: "Spin the dial to choose · Click to open · Back to close";
+            color: #ffffff8c;
             font-size: 12px;
+        }
+
+        // Close pill
+        Rectangle {
+            x: 800px - 28px - self.width;
+            y: 22px;
+            width: 76px;
+            height: 30px;
+            border-radius: 15px;
+            background: #ffffff24;
+            Text { text: "Close"; color: #ffffff; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.close_library(); }
+            }
+        }
+
+        if root.library_items.length == 0: Text {
+            x: 0px;
+            y: 200px;
+            width: 800px;
+            text: "No apps installed yet. Push a .ctapp with `just push-app`.";
+            color: #ffffff8c;
+            font-size: 14px;
             horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
+        }
+
+        Flickable {
+            x: 28px;
+            y: 80px;
+            width: 744px;
+            height: 380px;
+            content-height: max(380px, ceil(root.library_items.length / 5) * (128px + 16px));
+            // Keep the dial-focused row in view
+            content-y: -max(0px, floor(root.library_focus_index / 5) * (128px + 16px) - 128px - 16px);
+
+            for tile[idx] in root.library_items: Rectangle {
+                property <bool> is_focused: root.library_open && root.library_focus_index == idx;
+                x: mod(idx, 5) * (136px + 16px);
+                y: floor(idx / 5) * (128px + 16px) + 6px;
+                width: 136px;
+                height: 128px;
+                border-radius: 18px;
+                background: is_focused ? #ffffff26 : #ffffff0f;
+                border-width: is_focused ? 2.5px : 1px;
+                border-color: is_focused ? #ffffffeb : #ffffff14;
+                animate background { duration: 120ms; easing: ease-out; }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 16px;
+                    width: 60px;
+                    height: 60px;
+                    border-radius: 16px;
+                    background: tile.bg;
+
+                    if tile.icon != "": SbIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 30px;
+                        height: 30px;
+                        name: tile.icon;
+                        tint: tile.fg;
+                    }
+                    if tile.icon == "": Text {
+                        text: tile.letter;
+                        color: tile.fg;
+                        font-size: 26px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    x: 8px;
+                    y: 86px;
+                    width: parent.width - 16px;
+                    text: tile.name;
+                    color: #ffffff;
+                    font-size: 13px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                if tile.frozen || tile.running: Text {
+                    x: 8px;
+                    y: 104px;
+                    width: parent.width - 16px;
+                    text: tile.frozen ? "Paused · fast resume" : "Open";
+                    color: tile.frozen ? #7dd3fc : #ffffff99;
+                    font-size: 10.5px;
+                    horizontal-alignment: center;
+                }
+
+                TouchArea {
+                    enabled: root.library_open;
+                    mouse-cursor: pointer;
+                    clicked => { root.launch_library_app(idx); }
+                }
+            }
         }
     }
 
@@ -1102,7 +1259,8 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // Top-Right Control Center Slide-Over Drawer (animated open/close + dial brightness scrub)
+    // Top-Right Control Center. The dial moves `cc_focus` between rows; clicking a slider
+    // row toggles `cc_adjusting` (the dial then scrubs it), clicking a button runs it.
     Rectangle {
         x: 0px;
         y: 0px;
@@ -1129,105 +1287,172 @@ export component SuperbirdShell inherits Window {
 
             if root.cc_open: TouchArea {}
 
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text { text: "CONTROL CENTER"; color: #ffffff99; font-size: 12px; font-weight: 600; }
+            Text {
+                x: 18px;
+                y: 18px;
+                text: "Control Center";
+                color: #ffffff;
+                font-size: 15px;
+                font-weight: 700;
+            }
 
-                // Brightness Scrub Card (spin rotary dial to scrub smoothly)
-                Rectangle {
-                    height: 76px;
-                    border-radius: 16px;
-                    background: #1e293bcc;
-                    border-width: 1px;
-                    border-color: #38bdf866;
+            // Rows 0-1: sliders
+            for slider[i] in [
+                { icon: "sun", label: "Brightness", pct: root.brightness_pct },
+                { icon: root.volume_pct == 0 ? "volume-off" : "volume", label: "Volume", pct: root.volume_pct },
+            ]: Rectangle {
+                property <bool> focused: root.cc_open && root.cc_focus == i;
+                property <bool> adjusting: focused && root.cc_adjusting;
+                x: 14px;
+                y: 50px + i * 74px;
+                width: 272px;
+                height: 64px;
+                border-radius: 16px;
+                background: adjusting ? #0c4a6ecc : #ffffff12;
+                border-width: focused ? 2px : 1px;
+                border-color: adjusting ? #38bdf8 : focused ? #ffffffeb : #ffffff14;
+                animate background { duration: 120ms; easing: ease-out; }
 
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                SbIcon { width: 14px; height: 14px; name: "sun"; tint: #ffffffcc; }
-                                Text { text: "Brightness (Spin Dial)"; color: #ffffffcc; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                            }
-                            Text { text: root.brightness_pct + "%"; color: #38bdf8; font-size: 13px; font-weight: 700; }
-                        }
-
-                        Rectangle {
-                            height: 12px;
-                            border-radius: 6px;
-                            background: #ffffff22;
-                            clip: true;
-
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * clamp(root.brightness_pct / 100.0, 0.0, 1.0);
-                                height: parent.height;
-                                border-radius: 6px;
-                                background: #38bdf8;
-                                animate width { duration: 110ms; easing: ease-out; }
-                            }
-                        }
-                    }
-                }
-
-                Text { text: "Memory: " + root.ram_text; color: #34d399; font-size: 13px; }
+                SbIcon { x: 12px; y: 12px; width: 16px; height: 16px; name: slider.icon; tint: #ffffffcc; }
                 Text {
-                    text: root.daemon_connected ? "Daemon: Connected" : "Daemon: Standalone Preview";
-                    color: root.daemon_connected ? #38bdf8 : #fbbf24;
+                    x: 36px;
+                    y: 11px;
+                    text: slider.label + (adjusting ? " · spin dial" : "");
+                    color: #ffffffcc;
                     font-size: 12px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: parent.width - 12px - self.width;
+                    y: 11px;
+                    text: slider.pct + "%";
+                    color: adjusting ? #7dd3fc : #ffffff;
+                    font-size: 12px;
+                    font-weight: 700;
                 }
                 Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: #0284c7cc;
-                    Text { text: root.edit_mode ? "Exit Edit Mode" : "Edit Homescreen"; color: #ffffff; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle_cc();
-                            root.toggle_edit_mode();
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: #7c2d12cc;
-                    Text { text: "StandBy Night Clock (Key S)"; color: #fed7aa; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle_cc();
-                            root.toggle_standby();
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: #334155cc;
-                    Text { text: "Sleep Display (Hold Btn 5)"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle_cc();
-                            root.sleep_display();
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
+                    x: 12px;
+                    y: 40px;
+                    width: parent.width - 24px;
+                    height: 10px;
+                    border-radius: 5px;
                     background: #ffffff22;
-                    Text { text: "Close (Dial Click / Back)"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle_cc(); }
+                    clip: true;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * clamp(slider.pct / 100.0, 0.0, 1.0);
+                        height: parent.height;
+                        border-radius: 5px;
+                        background: adjusting ? #38bdf8 : #ffffff;
+                        animate width { duration: 110ms; easing: ease-out; }
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cc_activate(i); }
+                }
+            }
+
+            // Rows 2-5: actions (2 x 2 grid)
+            for action[j] in [
+                { icon: "grid", label: root.edit_mode ? "Done Editing" : "Edit Home", enabled: true },
+                { icon: "close", label: "Free RAM", enabled: root.free_ram_enabled },
+                { icon: "clock", label: "StandBy", enabled: true },
+                { icon: "power", label: "Sleep", enabled: true },
+            ]: Rectangle {
+                property <bool> focused: root.cc_open && root.cc_focus == j + 2;
+                x: 14px + mod(j, 2) * 140px;
+                y: 200px + floor(j / 2) * 50px;
+                width: 132px;
+                height: 42px;
+                border-radius: 12px;
+                background: #ffffff1a;
+                opacity: action.enabled ? 1.0 : 0.4;
+                border-width: focused ? 2px : 1px;
+                border-color: focused ? #ffffffeb : #ffffff1a;
+
+                SbIcon { x: 12px; y: 13px; width: 16px; height: 16px; name: action.icon; }
+                Text {
+                    x: 36px;
+                    width: parent.width - 44px;
+                    height: parent.height;
+                    text: action.label;
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    enabled: action.enabled;
+                    mouse-cursor: pointer;
+                    clicked => { root.cc_activate(j + 2); }
+                }
+            }
+
+            // Memory: segmented by cgroup slice (OS/other is whatever the slices don't account for)
+            Rectangle {
+                property <int> other-mb: max(0, root.ram_used_mb - root.ram_daemon_mb - root.ram_shell_mb - root.ram_app_mb);
+                property <float> total: max(1, root.ram_total_mb);
+                x: 14px;
+                y: 312px;
+                width: 272px;
+                height: 124px;
+                border-radius: 16px;
+                background: #ffffff12;
+                border-width: 1px;
+                border-color: #ffffff14;
+
+                Text { x: 12px; y: 10px; text: "MEMORY"; color: #ffffff99; font-size: 11px; font-weight: 600; }
+                Text {
+                    x: parent.width - 12px - self.width;
+                    y: 10px;
+                    text: root.ram_used_mb + " / " + root.ram_total_mb + " MB";
+                    color: #ffffff;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+
+                bar := Rectangle {
+                    x: 12px;
+                    y: 34px;
+                    width: parent.width - 24px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: #ffffff1f;
+                    clip: true;
+
+                    seg-os := Rectangle { x: 0px; width: bar.width * other-mb / total; background: #64748b; }
+                    seg-daemon := Rectangle { x: seg-os.width; width: bar.width * root.ram_daemon_mb / total; background: #22c55e; }
+                    seg-shell := Rectangle { x: seg-os.width + seg-daemon.width; width: bar.width * root.ram_shell_mb / total; background: #38bdf8; }
+                    Rectangle {
+                        x: seg-os.width + seg-daemon.width + seg-shell.width;
+                        width: bar.width * root.ram_app_mb / total;
+                        background: #f59e0b;
+                        animate width { duration: 300ms; easing: ease-out; }
+                    }
+                }
+
+                for legend[k] in [
+                    { c: #64748b, t: "OS " + other-mb + "M" },
+                    { c: #22c55e, t: "Daemon " + root.ram_daemon_mb + "M" },
+                    { c: #38bdf8, t: "Shell " + root.ram_shell_mb + "M" },
+                    { c: #f59e0b, t: root.ram_app_mb > 0 ? "App " + root.ram_app_mb + "M" : "App unloaded" },
+                ]: Rectangle {
+                    x: 12px + mod(k, 2) * 128px;
+                    y: 58px + floor(k / 2) * 22px;
+                    width: 124px;
+                    height: 18px;
+                    Rectangle { x: 0px; y: 5px; width: 8px; height: 8px; border-radius: 4px; background: legend.c; }
+                    Text {
+                        x: 14px;
+                        width: parent.width - 14px;
+                        height: parent.height;
+                        text: legend.t;
+                        color: #ffffffad;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }
@@ -1295,6 +1520,31 @@ export component SuperbirdShell inherits Window {
                 font-weight: 700;
                 vertical-alignment: center;
             }
+        }
+    }
+
+    // (Toast is drawn above the drawers and Control Center so messages stay visible.)
+    // Animated Toast notification pill (slides up & fades smoothly)
+    Rectangle {
+        x: 230px;
+        y: root.toast_text != "" ? 354px : 382px;
+        width: 340px;
+        height: 28px;
+        border-radius: 14px;
+        background: #0f172aee;
+        border-width: 1px;
+        border-color: #38bdf888;
+        opacity: root.toast_text != "" ? 1.0 : 0.0;
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate opacity { duration: 160ms; easing: ease-out; }
+
+        Text {
+            text: root.toast_text;
+            color: #e0f2fe;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
 

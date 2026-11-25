@@ -91,6 +91,10 @@ pub struct HomescreenState {
     pub brightness_pct: u8,
     pub ram_used_mb: u32,
     pub ram_total_mb: u32,
+    /// Per cgroup slice (0 when the daemon cannot read them, e.g. host dev).
+    pub ram_daemon_mb: u32,
+    pub ram_shell_mb: u32,
+    pub ram_app_mb: u32,
     pub active_slot: String,
     /// How the device reaches the network (top bar).
     pub network: NetworkLink,
@@ -133,6 +137,9 @@ impl HomescreenState {
             brightness_pct: 90,
             ram_used_mb: 118,
             ram_total_mb: 512,
+            ram_daemon_mb: 0,
+            ram_shell_mb: 0,
+            ram_app_mb: 0,
             active_slot: "A".into(),
             network: NetworkLink::Offline,
             bluetooth_connected: false,

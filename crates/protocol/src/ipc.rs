@@ -45,6 +45,13 @@ pub struct SystemStatus {
     pub bluetooth_connected: bool,
     pub ram_used_mb: u32,
     pub ram_total_mb: u32,
+    /// Per-slice memory (cgroup v2 `memory.current`), 0 when unavailable (host dev).
+    #[serde(default)]
+    pub ram_daemon_mb: u32,
+    #[serde(default)]
+    pub ram_shell_mb: u32,
+    #[serde(default)]
+    pub ram_app_mb: u32,
     pub active_slot: String,
     pub active_app_id: Option<Uuid>,
     pub app_frozen: bool,

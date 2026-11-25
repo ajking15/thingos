@@ -48,6 +48,54 @@ pub fn dock_slots(apps: &[AppManifest], active_app_id: Option<Uuid>, app_frozen:
         .collect()
 }
 
+/// Background colours for apps without a pinned style, picked deterministically per app.
+const PALETTE: [u32; 6] = [0xFF6366F1, 0xFFEC4899, 0xFF14B8A6, 0xFFEF4444, 0xFF8B5CF6, 0xFF0EA5E9];
+
+/// One tile in the App Library.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryTile {
+    pub app_id: Uuid,
+    pub name: String,
+    /// Bundled icon id, or empty to show `letter` instead.
+    pub icon: &'static str,
+    pub letter: String,
+    pub bg: u32,
+    pub fg: u32,
+    pub frozen: bool,
+    pub running: bool,
+}
+
+/// Every installed app that has a full-screen entry, alphabetically. Pinned first-party
+/// apps keep their dock look; others get their initial on a stable colour.
+pub fn library_tiles(apps: &[AppManifest], active_app_id: Option<Uuid>, app_frozen: bool) -> Vec<LibraryTile> {
+    let mut tiles: Vec<LibraryTile> = apps
+        .iter()
+        .filter(|a| a.app.is_some())
+        .map(|a| {
+            let pinned = PINNED
+                .iter()
+                .find(|(raw, ..)| Uuid::parse_str(raw).ok() == Some(a.id));
+            let (icon, bg, fg) = match pinned {
+                Some(&(_, _, icon, bg, fg)) => (icon, bg, fg),
+                None => ("", PALETTE[(a.id.as_u128() % PALETTE.len() as u128) as usize], 0xFFFFFFFF),
+            };
+            let is_active = Some(a.id) == active_app_id;
+            LibraryTile {
+                app_id: a.id,
+                name: a.name.clone(),
+                icon,
+                letter: a.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default(),
+                bg,
+                fg,
+                frozen: is_active && app_frozen,
+                running: is_active && !app_frozen,
+            }
+        })
+        .collect();
+    tiles.sort_by_key(|t| t.name.to_lowercase());
+    tiles
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +140,22 @@ mod tests {
         for (_, _, icon, _, _) in PINNED {
             assert_eq!(crate::tree_layout::icon_id(icon), Some(icon));
         }
+    }
+
+    #[test]
+    fn library_lists_launchable_apps_alphabetically() {
+        let mut widget_only = app("019a4f12-8b3c-7000-8000-0000000000aa", "Zeta Widgets");
+        widget_only.app = None;
+        let apps = vec![
+            app("019a4f12-8b3c-7000-8000-000000000010", "Spotify"),
+            app("019a4f12-8b3c-7000-8000-0000000000bb", "pomodoro"),
+            widget_only,
+        ];
+        let tiles = library_tiles(&apps, None, false);
+        let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["pomodoro", "Spotify"], "widget-only apps are excluded");
+        assert_eq!(tiles[0].icon, "", "third-party app uses its initial");
+        assert_eq!(tiles[0].letter, "P");
+        assert_eq!(tiles[1].icon, "music", "pinned app keeps its dock style");
     }
 }

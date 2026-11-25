@@ -98,6 +98,8 @@ pub struct DaemonState {
     pub widgets: HashMap<String, ActiveWidget>,
     /// Current network link, refreshed by the 1 Hz watchdog.
     pub network: superbird_protocol::NetworkLink,
+    /// Per-slice memory, refreshed by the 1 Hz watchdog.
+    pub slices: crate::lifecycle::psi::SliceMemory,
 }
 
 /// Cheaply clonable handle shared by every HTTP/WebSocket handler.
@@ -149,6 +151,7 @@ impl AppState {
             },
             widgets,
             network: crate::hardware::network::current_link(),
+            slices: crate::lifecycle::psi::read_slice_memory(),
         }));
         let spotify_cfg = SpotifyConfig::from_env(&config.app_base_url);
         let media_bridge = MediaBridge::start(
@@ -305,6 +308,7 @@ impl AppState {
                         st.ram_used_mb = m.used_mb;
                         st.ram_total_mb = m.total_mb;
                     }
+                    st.slices = crate::lifecycle::psi::read_slice_memory();
                     st.last_psi = psi;
 
                     let mut evicted_msg: Option<&'static str> = None;
@@ -615,6 +619,9 @@ fn status_of(st: &DaemonState, bluetooth_connected: bool) -> SystemStatus {
         bluetooth_connected,
         ram_used_mb: st.ram_used_mb,
         ram_total_mb: st.ram_total_mb,
+        ram_daemon_mb: st.slices.daemon_mb,
+        ram_shell_mb: st.slices.shell_mb,
+        ram_app_mb: st.slices.app_mb,
         active_slot: "A".into(),
         active_app_id: st.lifecycle.active_app(),
         app_frozen: st.lifecycle.is_frozen(),
