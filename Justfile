@@ -78,4 +78,4 @@ image-build target="thingos-prod-image": build-device build-apps
 
 # Flash built image over Amlogic mask-rom USB (1b8e:c003 — hold buttons 1+4)
 flash image_zip="image/build/tmp/deploy/images/superbird/thingos-prod-image-superbird-flashthing.zip":
-    flashthing-cli flash {{image_zip}}
+    flashthing-cli "{{image_zip}}"
