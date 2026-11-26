@@ -7,6 +7,7 @@
 //! | `POST /api/apps/install`       | Hot-install a raw `.ctapp` body (optional SHA-256 header)  |
 //! | `DELETE /api/apps/{id}`        | Uninstall an app                                           |
 //! | `GET  /api/shell/ws`           | Shell IPC: `DaemonEvent` out / `ShellCommand` in (JSON)    |
+//! | `POST /api/dev/input`         | Dev/test: inject an `InputEvent` (needs SUPERBIRD_DEV_INPUT=1) |
 //! | `GET  /api/apps/{id}/ws`       | Per-app event stream filtered by manifest permissions      |
 //! | `GET  /apps/{id}/{*path}`      | Static files of installed web apps                         |
 
@@ -73,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps/{id}/kv", get(app_kv_get).put(app_kv_set).delete(app_kv_delete))
         .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
         .route("/api/shell/ws", get(shell_ws))
+        .route("/api/dev/input", post(dev_input))
         .route("/cast", get(cast_remote_page))
         .route(
             "/api/cast/upload",
@@ -398,6 +400,33 @@ struct DiscoverableBody {
 
 fn default_discoverable_secs() -> u32 {
     120
+}
+
+/// Dev/test only: injects a hardware `InputEvent` (button press or dial tick) exactly as
+/// if it came from evdev, so UI flows can be scripted without a device. Disabled unless
+/// `SUPERBIRD_DEV_INPUT=1`; device units never set it.
+async fn dev_input(
+    State(state): State<AppState>,
+    Json(event): Json<superbird_protocol::InputEvent>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !dev_input_enabled(std::env::var("SUPERBIRD_DEV_INPUT").ok().as_deref()) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "dev input injection is disabled (set SUPERBIRD_DEV_INPUT=1)",
+        ));
+    }
+    // Like real hardware input: wake the display (and reset its idle timer) first.
+    if state.display.wake().await {
+        let pct = state.display.status().await.current_brightness_pct;
+        state.inner.lock().await.brightness_pct = pct;
+        state.emit(DaemonEvent::SystemStatus(state.system_status().await));
+    }
+    state.emit(DaemonEvent::Input(event));
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn dev_input_enabled(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1" | "true"))
 }
 
 async fn bluetooth_discoverable(
@@ -1048,6 +1077,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn user_activity_wakes_a_sleeping_display() {
+        let (state, dir) = test_state(None);
+        let mut events = state.events.subscribe();
+
+        state.handle_shell_command(ShellCommand::SleepDisplay).await;
+        assert!(state.display.is_asleep());
+        assert!(!state.system_status().await.display_on);
+
+        state.handle_shell_command(ShellCommand::UserActivity).await;
+        assert!(!state.display.is_asleep());
+        let status = state.system_status().await;
+        assert!(status.display_on);
+        assert!(status.brightness_pct > 0);
+
+        // The shell is told the screen is back on.
+        let mut saw_on = false;
+        while let Ok(ev) = events.try_recv() {
+            if let DaemonEvent::SystemStatus(s) = ev {
+                saw_on |= s.display_on;
+            }
+        }
+        assert!(saw_on);
+
+        // Activity while already awake changes nothing and emits nothing.
+        state.handle_shell_command(ShellCommand::UserActivity).await;
+        assert!(events.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn media_status_and_spotify_login_unconfigured() {
         let (state, dir) = test_state(None);
         let app = router(state);
@@ -1113,5 +1172,12 @@ mod tests {
         let body = body_json(resp).await;
         assert!(body["active"].is_null());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dev_input_is_off_by_default() {
+        assert!(!super::dev_input_enabled(None));
+        assert!(!super::dev_input_enabled(Some("0")));
+        assert!(super::dev_input_enabled(Some("1")));
     }
 }

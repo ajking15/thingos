@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use superbird_protocol::{
-    AppManifest, MediaState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
+    AppManifest, MediaState, NetworkLink, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
     WidgetTextStyle,
 };
 use uuid::Uuid;
@@ -91,7 +91,19 @@ pub struct HomescreenState {
     pub brightness_pct: u8,
     pub ram_used_mb: u32,
     pub ram_total_mb: u32,
+    /// Per cgroup slice (0 when the daemon cannot read them, e.g. host dev).
+    pub ram_daemon_mb: u32,
+    pub ram_shell_mb: u32,
+    pub ram_app_mb: u32,
     pub active_slot: String,
+    /// How the device reaches the network (top bar).
+    pub network: NetworkLink,
+    /// False while the daemon reports the backlight off.
+    pub display_on: bool,
+    pub bluetooth_connected: bool,
+    /// App running in (or frozen in) `app-runtime.slice`, for the dock indicator.
+    pub active_app_id: Option<Uuid>,
+    pub app_frozen: bool,
     pub edit_mode: bool,
     pub moving_instance_id: Option<String>,
     pub picker_open: bool,
@@ -118,6 +130,7 @@ impl HomescreenState {
                 artist: "Tycho".into(),
                 album: "Epoch".into(),
                 artwork_path: None,
+                artwork_file: None,
                 is_playing: true,
                 position_ms: 94_000,
                 duration_ms: 248_000,
@@ -126,7 +139,15 @@ impl HomescreenState {
             brightness_pct: 90,
             ram_used_mb: 118,
             ram_total_mb: 512,
+            ram_daemon_mb: 0,
+            ram_shell_mb: 0,
+            ram_app_mb: 0,
             active_slot: "A".into(),
+            network: NetworkLink::Offline,
+            display_on: true,
+            bluetooth_connected: false,
+            active_app_id: None,
+            app_frozen: false,
             edit_mode: false,
             moving_instance_id: None,
             picker_open: false,

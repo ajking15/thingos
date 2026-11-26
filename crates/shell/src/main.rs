@@ -1,8 +1,11 @@
+mod activity;
 mod builtin;
+mod dock;
 mod grid;
 mod ipc;
 mod state;
 mod tree_layout;
+mod wallpaper;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,7 +14,8 @@ use std::rc::Rc;
 use anyhow::Result;
 use slint::{ModelRc, SharedString, VecModel};
 use superbird_protocol::{
-    DaemonEvent, HardwareButton, InputEvent, PressKind, ShellCommand, WidgetColor, WidgetTextStyle,
+    DaemonEvent, HardwareButton, InputEvent, NetworkLink, PressKind, ShellCommand, WidgetColor,
+    WidgetTextStyle,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::info;
@@ -23,6 +27,59 @@ use crate::tree_layout::{Prim, PrimKind};
 slint::include_modules!();
 
 const DOCK_SLOTS: i32 = 5;
+/// Control Center rows reachable with the dial (2 sliders + 6 actions).
+const CC_ROWS: i32 = 8;
+
+/// Wallpaper rotation state. Two UI layers (a/b) alternate so changes crossfade.
+struct WallpaperCtl {
+    dir: Option<PathBuf>,
+    list: Vec<wallpaper::Wallpaper>,
+    index: usize,
+    showing_b: bool,
+}
+
+impl WallpaperCtl {
+    fn new(dir: Option<PathBuf>) -> Self {
+        let list = wallpaper::discover(dir.as_deref());
+        Self { dir, list, index: 0, showing_b: false }
+    }
+
+    /// Shows wallpaper `index` (wrapping), skipping photos that fail to decode.
+    /// `fade` crossfades from the current one. Returns the name shown.
+    fn show(&mut self, ui: &SuperbirdShell, index: usize, fade: bool) -> Option<String> {
+        let backdrop = ui.global::<Backdrop>();
+        for step in 0..self.list.len() {
+            let i = (index + step) % self.list.len();
+            let Some(loaded) = wallpaper::load(&self.list[i]) else {
+                info!(wallpaper = %self.list[i].name(), "Skipping wallpaper that failed to load");
+                continue;
+            };
+            let to_b = fade && !self.showing_b;
+            if to_b {
+                backdrop.set_image_b(loaded.image);
+                backdrop.set_frosted_b(loaded.frosted);
+            } else {
+                backdrop.set_image_a(loaded.image);
+                backdrop.set_frosted_a(loaded.frosted);
+            }
+            backdrop.set_show_b(to_b);
+            self.showing_b = to_b;
+            self.index = i;
+            return Some(self.list[i].name());
+        }
+        None
+    }
+
+    /// Advances to the next wallpaper, re-scanning the photo folder first.
+    fn next(&mut self, ui: &SuperbirdShell) -> Option<String> {
+        let current = self.list.get(self.index).cloned();
+        self.list = wallpaper::discover(self.dir.as_deref());
+        let pos = current
+            .and_then(|c| self.list.iter().position(|w| *w == c))
+            .unwrap_or(self.index);
+        self.show(ui, pos + 1, true)
+    }
+}
 
 fn color_id(c: WidgetColor) -> i32 {
     match c {
@@ -42,10 +99,44 @@ fn prim_kind_id(k: PrimKind) -> i32 {
         PrimKind::Progress => 2,
         PrimKind::Toggle => 3,
         PrimKind::Button => 4,
+        PrimKind::Artwork => 5,
     }
 }
 
-fn to_ui_prim(p: Prim) -> UiPrim {
+thread_local! {
+    /// Last artwork file decoded for the shell: (path, image or `None` if it failed to load).
+    /// Avoids re-decoding the same file on every UI refresh.
+    static ARTWORK: RefCell<Option<(String, Option<slint::Image>)>> = const { RefCell::new(None) };
+}
+
+/// Decoded album art for `path` (the daemon's local cache file), if it loads.
+fn artwork_image(path: Option<&str>) -> Option<slint::Image> {
+    let path = path?;
+    ARTWORK.with(|cache| {
+        if let Some((cached, img)) = &*cache.borrow() {
+            if cached == path {
+                return img.clone();
+            }
+        }
+        let img = slint::Image::load_from_path(std::path::Path::new(path)).ok();
+        *cache.borrow_mut() = Some((path.to_string(), img.clone()));
+        img
+    })
+}
+
+/// Top bar network indicator: (icon id, label, link is up).
+fn network_badge(link: NetworkLink) -> (&'static str, &'static str, bool) {
+    match link {
+        NetworkLink::BtPan => ("globe", "Online via phone", true),
+        NetworkLink::Wifi => ("wifi", "Online via Wi-Fi", true),
+        NetworkLink::Other => ("globe", "Online", true),
+        NetworkLink::Usb => ("usb", "USB link", true),
+        NetworkLink::Offline => ("globe", "Offline", false),
+    }
+}
+
+fn to_ui_prim(p: Prim, art: &Option<slint::Image>) -> UiPrim {
+    let is_art = p.kind == PrimKind::Artwork;
     UiPrim {
         kind: prim_kind_id(p.kind),
         x: p.x,
@@ -61,12 +152,15 @@ fn to_ui_prim(p: Prim) -> UiPrim {
         value: p.value,
         active: p.active,
         action: SharedString::from(p.action),
+        has_image: is_art && art.is_some(),
+        image: if is_art { art.clone().unwrap_or_default() } else { slint::Image::default() },
     }
 }
 
 fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
     let time_str = ui.get_clock_text();
     let date_str = "Sun, Nov 22 · Next: OS Sync 2:00 PM";
+    let art = artwork_image(st.media.artwork_file.as_deref());
 
     let ui_widgets: Vec<UiWidget> = st
         .page_widgets()
@@ -76,7 +170,7 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
             let (cw, ch) = grid::content_px(w.size);
             let prims: Vec<UiPrim> = tree_layout::layout(&tree, cw, ch)
                 .into_iter()
-                .map(to_ui_prim)
+                .map(|p| to_ui_prim(p, &art))
                 .collect();
 
             UiWidget {
@@ -126,6 +220,48 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
         })
         .unwrap_or_default();
     ui.set_move_slots(ModelRc::new(VecModel::from(ui_slots)));
+
+    let ui_dock: Vec<UiDockItem> = dock::dock_slots(&st.apps, st.active_app_id, st.app_frozen)
+        .into_iter()
+        .map(|d| UiDockItem {
+            name: SharedString::from(d.name),
+            icon: SharedString::from(d.icon),
+            bg: slint::Color::from_argb_encoded(d.bg),
+            fg: slint::Color::from_argb_encoded(d.fg),
+            installed: d.app_id.is_some(),
+            frozen: d.frozen,
+            running: d.running,
+        })
+        .collect();
+    ui.set_dock_items(ModelRc::new(VecModel::from(ui_dock)));
+
+    let ui_library: Vec<UiAppTile> = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen)
+        .into_iter()
+        .map(|t| UiAppTile {
+            name: SharedString::from(t.name),
+            icon: SharedString::from(t.icon),
+            letter: SharedString::from(t.letter),
+            bg: slint::Color::from_argb_encoded(t.bg),
+            fg: slint::Color::from_argb_encoded(t.fg),
+            frozen: t.frozen,
+            running: t.running,
+        })
+        .collect();
+    ui.set_library_items(ModelRc::new(VecModel::from(ui_library)));
+
+    ui.set_volume_pct(st.media.volume_pct as i32);
+    ui.set_free_ram_enabled(st.active_app_id.is_some());
+    ui.set_ram_used_mb(st.ram_used_mb as i32);
+    ui.set_ram_total_mb(st.ram_total_mb as i32);
+    ui.set_ram_daemon_mb(st.ram_daemon_mb as i32);
+    ui.set_ram_shell_mb(st.ram_shell_mb as i32);
+    ui.set_ram_app_mb(st.ram_app_mb as i32);
+
+    let (net_icon, net_label, net_up) = network_badge(st.network);
+    ui.set_network_icon(SharedString::from(net_icon));
+    ui.set_network_label(SharedString::from(net_label));
+    ui.set_network_up(net_up);
+    ui.set_bluetooth_on(st.bluetooth_connected);
 
     ui.set_edit_mode(st.edit_mode);
     ui.set_picker_open(st.picker_open);
@@ -207,6 +343,19 @@ fn main() -> Result<()> {
         std::env::var("SUPERBIRD_ADDR").unwrap_or_else(|_| "127.0.0.1:8891".into());
 
     let ui = SuperbirdShell::new()?;
+
+    // Wallpapers: built-ins plus photos from SUPERBIRD_WALLPAPER_DIR, defaulting to a
+    // `wallpapers/` folder next to the homescreen state file (/var/lib/thingos on device).
+    let wallpaper_dir = std::env::var("SUPERBIRD_WALLPAPER_DIR")
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| state_path.parent().map(|d| d.join("wallpapers")));
+    let wallpapers = Rc::new(RefCell::new(WallpaperCtl::new(wallpaper_dir)));
+    let first = std::env::var("SUPERBIRD_WALLPAPER")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    wallpapers.borrow_mut().show(&ui, first, false);
     ui.set_dev_keys(dev_keys_enabled(std::env::var("SUPERBIRD_DEV_KEYS").ok().as_deref()));
     let state = Rc::new(RefCell::new(HomescreenState::new(Some(state_path))));
 
@@ -266,7 +415,15 @@ fn main() -> Result<()> {
                                     st.brightness_pct = sys.brightness_pct;
                                     st.ram_used_mb = sys.ram_used_mb;
                                     st.ram_total_mb = sys.ram_total_mb;
+                                    st.ram_daemon_mb = sys.ram_daemon_mb;
+                                    st.ram_shell_mb = sys.ram_shell_mb;
+                                    st.ram_app_mb = sys.ram_app_mb;
                                     st.active_slot = sys.active_slot;
+                                    st.network = sys.network;
+                                    st.display_on = sys.display_on;
+                                    st.bluetooth_connected = sys.bluetooth_connected;
+                                    st.active_app_id = sys.active_app_id;
+                                    st.app_frozen = sys.app_frozen;
                                     changed = true;
                                 }
                                 DaemonEvent::WidgetUpdated(snap) => {
@@ -367,6 +524,7 @@ fn main() -> Result<()> {
                                             st.picker_open = false;
                                             st.moving_instance_id = None;
                                             ui.set_cc_open(false);
+                                            ui.set_library_open(false);
                                             changed = true;
                                         }
                                         _ => {}
@@ -400,8 +558,101 @@ fn main() -> Result<()> {
         ui.on_toggle_cc(move || {
             *idle_ticks.borrow_mut() = 0;
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_cc_open(!ui.get_cc_open());
+                let open = !ui.get_cc_open();
+                ui.set_cc_open(open);
+                if open {
+                    ui.set_cc_focus(0);
+                    ui.set_cc_adjusting(false);
+                    ui.set_library_open(false);
+                }
             }
+        });
+    }
+
+    // App Library drawer
+    {
+        let ui_weak = ui.as_weak();
+        let idle_ticks = idle_ticks.clone();
+        ui.on_open_library(move || {
+            *idle_ticks.borrow_mut() = 0;
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_cc_open(false);
+                ui.set_library_focus_index(0);
+                ui.set_library_open(true);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_library(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_open(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_launch_library_app(move |idx| {
+            let st = state.borrow();
+            let tiles = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen);
+            if let Some(tile) = tiles.get(idx.max(0) as usize) {
+                info!(app_id = %tile.app_id, "Launching app from App Library");
+                let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id: tile.app_id });
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_library_open(false);
+                }
+            }
+        });
+    }
+
+    // Control Center actions (row index = cc_focus): 0 brightness, 1 volume (toggle dial
+    // adjust mode), 2 edit home, 3 free RAM, 4 StandBy, 5 sleep.
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_cc_activate(move |row| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_cc_focus(row);
+            match row {
+                0 | 1 => ui.set_cc_adjusting(!ui.get_cc_adjusting()),
+                2 => {
+                    ui.set_cc_open(false);
+                    ui.invoke_toggle_edit_mode();
+                }
+                3 => ui.invoke_free_ram(),
+                4 => ui.invoke_next_wallpaper(),
+                5 => ui.invoke_open_library(),
+                6 => {
+                    ui.set_cc_open(false);
+                    ui.invoke_toggle_standby();
+                }
+                7 => {
+                    ui.set_cc_open(false);
+                    ui.invoke_sleep_display();
+                }
+                _ => {}
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_free_ram(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st = state.borrow();
+            let Some(app_id) = st.active_app_id else {
+                ui.set_toast_text(SharedString::from("No background app to close"));
+                return;
+            };
+            let name = st
+                .apps
+                .iter()
+                .find(|a| a.id == app_id)
+                .map_or_else(|| "app".to_string(), |a| a.name.clone());
+            let _ = ipc_tx.send(ShellCommand::EvictActiveApp);
+            ui.set_toast_text(SharedString::from(format!("Closed {name} · RAM freed")));
         });
     }
     {
@@ -481,6 +732,44 @@ fn main() -> Result<()> {
 
     // 200ms UX housekeeping timer: auto-dismiss toast (2.6s), auto-hide HUD (1.6s), and
     // enter StandBy Night Clock after inactivity.
+    // Wallpaper: manual change (W key / Control Center) and auto-rotation
+    {
+        let ui_weak = ui.as_weak();
+        let wallpapers = wallpapers.clone();
+        ui.on_next_wallpaper(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(name) = wallpapers.borrow_mut().next(&ui) {
+                ui.set_toast_text(SharedString::from(format!("Wallpaper: {name}")));
+            }
+        });
+    }
+    // Rotates every SUPERBIRD_WALLPAPER_SECS (default 120, 0 = off). Paused while an app
+    // is in the foreground or StandBy is showing, so it never costs anything off-screen.
+    let wallpaper_timer = slint::Timer::default();
+    let rotate_secs: u64 = std::env::var("SUPERBIRD_WALLPAPER_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120);
+    if rotate_secs > 0 {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let wallpapers = wallpapers.clone();
+        wallpaper_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(rotate_secs),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let st = state.borrow();
+                let app_in_front = st.active_app_id.is_some() && !st.app_frozen;
+                if app_in_front || ui.get_standby_open() {
+                    return;
+                }
+                drop(st);
+                wallpapers.borrow_mut().next(&ui);
+            },
+        );
+    }
+
     let toast_timer = slint::Timer::default();
     let last_toast = Rc::new(RefCell::new(String::new()));
     let toast_ticks = Rc::new(RefCell::new(0u8));
@@ -747,6 +1036,7 @@ fn main() -> Result<()> {
         let state = state.clone();
         let idle_ticks = idle_ticks.clone();
         let volume_scrub = volume_scrub.clone();
+        let ipc_tx = ipc_tx.clone();
         ui.on_dial_spin(move |delta| {
             *idle_ticks.borrow_mut() = 0;
             if let Some(ui) = ui_weak.upgrade() {
@@ -758,14 +1048,35 @@ fn main() -> Result<()> {
                     ui.invoke_adjust_volume(delta * 4);
                     return;
                 }
-                // 1. Control Center open -> smooth brightness scrub in 5% increments
+                // 1. Control Center open -> move between rows, or scrub the slider being adjusted
                 if ui.get_cc_open() {
-                    let next = (ui.get_brightness_pct() + delta * 5).clamp(10, 100);
-                    ui.invoke_set_brightness(next);
+                    if ui.get_cc_adjusting() {
+                        if ui.get_cc_focus() == 0 {
+                            let next = (ui.get_brightness_pct() + delta * 5).clamp(10, 100);
+                            ui.invoke_set_brightness(next);
+                        } else {
+                            let mut st = state.borrow_mut();
+                            let next = (st.media.volume_pct as i32 + delta * 4).clamp(0, 100) as u8;
+                            st.media.volume_pct = next;
+                            ui.set_volume_pct(next as i32);
+                            let _ = ipc_tx.send(ShellCommand::SetVolume { pct: next });
+                        }
+                    } else {
+                        ui.set_cc_focus((ui.get_cc_focus() + delta).rem_euclid(CC_ROWS));
+                    }
                     return;
                 }
 
                 let mut st = state.borrow_mut();
+
+                // App Library open -> move through the app grid
+                if ui.get_library_open() {
+                    let count = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen).len() as i32;
+                    if count > 0 {
+                        ui.set_library_focus_index((ui.get_library_focus_index() + delta).rem_euclid(count));
+                    }
+                    return;
+                }
                 // 2. Add Widget Picker open -> scroll through catalog items
                 if st.picker_open {
                     let count = st.catalog().len() as i32;
@@ -841,7 +1152,11 @@ fn main() -> Result<()> {
                     return;
                 }
                 if ui.get_cc_open() {
-                    ui.set_cc_open(false);
+                    ui.invoke_cc_activate(ui.get_cc_focus());
+                    return;
+                }
+                if ui.get_library_open() {
+                    ui.invoke_launch_library_app(ui.get_library_focus_index());
                     return;
                 }
 
@@ -906,7 +1221,15 @@ fn main() -> Result<()> {
                     return;
                 }
                 if ui.get_cc_open() {
-                    ui.set_cc_open(false);
+                    if ui.get_cc_adjusting() {
+                        ui.set_cc_adjusting(false);
+                    } else {
+                        ui.set_cc_open(false);
+                    }
+                    return;
+                }
+                if ui.get_library_open() {
+                    ui.set_library_open(false);
                     return;
                 }
                 let mut st = state.borrow_mut();
@@ -919,33 +1242,69 @@ fn main() -> Result<()> {
                 } else if st.edit_mode {
                     st.edit_mode = false;
                     sync_ui(&ui, &st);
+                } else {
+                    // Back on the plain home screen opens the App Library (as in the prototype).
+                    drop(st);
+                    ui.invoke_open_library();
                 }
             }
         });
     }
 
-    // Dock app launcher (maps slots 0..4 to pinned first-party UUIDs with fallback to installed order)
+    // Dock app launcher: slots come from dock::dock_slots, the same list the dock renders.
     {
-        const PINNED_DOCK_IDS: [&str; 5] = [
-            "019a4f12-8b3c-7000-8000-000000000010", // Spotify
-            "019a4f12-8b3c-7000-8000-000000000001", // Home Assistant
-            "019a4f12-8b3c-7000-8000-000000000002", // Weather
-            "019a4f12-8b3c-7000-8000-000000000003", // Calendar
-            "019a4f12-8b3c-7000-8000-000000000004", // Settings
-        ];
+        let ui_weak = ui.as_weak();
         let state = state.clone();
         let ipc_tx = ipc_tx.clone();
         ui.on_launch_dock_app(move |idx| {
-            info!(dock_slot = idx, "Requested dock app launch via superbirdd IPC");
             let st = state.borrow();
-            let pinned_id = PINNED_DOCK_IDS
-                .get(idx as usize)
-                .and_then(|raw| uuid::Uuid::parse_str(raw).ok());
-            let target = pinned_id
-                .and_then(|id| st.apps.iter().find(|a| a.id == id))
-                .or_else(|| st.apps.get(idx as usize));
-            if let Some(app) = target {
-                let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id: app.id });
+            let slots = dock::dock_slots(&st.apps, st.active_app_id, st.app_frozen);
+            let Some(slot) = slots.get(idx as usize) else { return };
+            match slot.app_id {
+                Some(app_id) => {
+                    info!(dock_slot = idx, %app_id, "Launching dock app via superbirdd IPC");
+                    let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id });
+                }
+                None => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_toast_text(SharedString::from(format!("{} is not installed", slot.name)));
+                    }
+                }
+            }
+        });
+    }
+
+    // Touch / pointer activity -> superbirdd (resets the display idle timer; a touch on a
+    // sleeping screen only wakes it). See src/activity.rs.
+    {
+        use slint::winit_030::{winit::event::{ElementState, TouchPhase, WindowEvent}, EventResult, WinitWindowAccessor};
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let mut gate = activity::ActivityGate::default();
+        ui.window().on_winit_window_event(move |_, event| {
+            let input = match event {
+                WindowEvent::Touch(t) => match t.phase {
+                    TouchPhase::Started => activity::Input::PressStart,
+                    TouchPhase::Moved => activity::Input::Activity,
+                    TouchPhase::Ended | TouchPhase::Cancelled => activity::Input::PressEnd,
+                },
+                WindowEvent::MouseInput { state: ElementState::Pressed, .. } => activity::Input::PressStart,
+                WindowEvent::MouseInput { state: ElementState::Released, .. } => activity::Input::PressEnd,
+                WindowEvent::MouseWheel { .. } => activity::Input::Activity,
+                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                    activity::Input::Activity
+                }
+                _ => return EventResult::Propagate,
+            };
+            let display_on = state.borrow().display_on;
+            let decision = gate.on_input(input, display_on, std::time::Instant::now());
+            if decision.ping {
+                let _ = ipc_tx.send(ShellCommand::UserActivity);
+            }
+            if decision.swallow {
+                EventResult::PreventDefault
+            } else {
+                EventResult::Propagate
             }
         });
     }

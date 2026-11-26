@@ -9,20 +9,53 @@ pub struct MediaState {
     pub track_title: String,
     pub artist: String,
     pub album: String,
+    /// Artwork as reported by the source (for Spotify, an HTTPS image URL). Web apps use this.
     pub artwork_path: Option<String>,
+    /// Local cached copy of the artwork, written by `superbirdd`, for the native shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_file: Option<String>,
     pub is_playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub volume_pct: u8,
 }
 
+/// How the device currently reaches the network. The Car Thing has no Wi-Fi radio,
+/// so the normal path is Bluetooth PAN tethering through the paired phone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkLink {
+    /// Bluetooth PAN (`bnep*`) through the paired phone.
+    BtPan,
+    /// USB gadget networking (CDC-NCM `usb*`) to a computer.
+    Usb,
+    /// A USB Wi-Fi dongle in USB host mode (`wl*`).
+    Wifi,
+    /// Any other link that is up (Ethernet adapters, or the host machine in dev).
+    Other,
+    #[default]
+    Offline,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemStatus {
     pub brightness_pct: u8,
-    pub wifi_connected: bool,
+    /// False while the backlight is off (auto-sleep or Sleep). The shell swallows the
+    /// touch that wakes it, like the daemon does for hardware buttons.
+    #[serde(default = "default_true")]
+    pub display_on: bool,
+    #[serde(default)]
+    pub network: NetworkLink,
     pub bluetooth_connected: bool,
     pub ram_used_mb: u32,
     pub ram_total_mb: u32,
+    /// Per-slice memory (cgroup v2 `memory.current`), 0 when unavailable (host dev).
+    #[serde(default)]
+    pub ram_daemon_mb: u32,
+    #[serde(default)]
+    pub ram_shell_mb: u32,
+    #[serde(default)]
+    pub ram_app_mb: u32,
     pub active_slot: String,
     pub active_app_id: Option<Uuid>,
     pub app_frozen: bool,
@@ -109,4 +142,11 @@ pub enum ShellCommand {
     MediaPrev,
     SleepDisplay,
     WakeDisplay,
+    /// The user touched the screen (or used a mouse/keyboard in host dev). Resets the
+    /// display idle timer and wakes a dimmed or sleeping screen. Throttled by the shell.
+    UserActivity,
+}
+
+fn default_true() -> bool {
+    true
 }

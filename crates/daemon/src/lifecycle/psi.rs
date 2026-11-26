@@ -162,6 +162,40 @@ pub fn read_proc_meminfo() -> Option<MemInfo> {
     parse_meminfo(&raw)
 }
 
+/// Memory charged to each ThingOS cgroup v2 slice, in MiB (0 when unavailable).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SliceMemory {
+    pub daemon_mb: u32,
+    pub shell_mb: u32,
+    pub app_mb: u32,
+}
+
+/// Parses a cgroup v2 `memory.current` value (bytes) into MiB.
+fn parse_memory_current(raw: &str) -> Option<u32> {
+    let bytes: u64 = raw.trim().parse().ok()?;
+    Some((bytes / (1024 * 1024)) as u32)
+}
+
+fn slice_mb(root: &std::path::Path, slice: &str) -> u32 {
+    fs::read_to_string(root.join(slice).join("memory.current"))
+        .ok()
+        .and_then(|raw| parse_memory_current(&raw))
+        .unwrap_or(0)
+}
+
+/// Reads the daemon, shell and app slices under `root` (normally `/sys/fs/cgroup`).
+pub fn read_slice_memory_at(root: &std::path::Path) -> SliceMemory {
+    SliceMemory {
+        daemon_mb: slice_mb(root, "system-daemon.slice"),
+        shell_mb: slice_mb(root, "thingos-shell.slice"),
+        app_mb: slice_mb(root, "app-runtime.slice"),
+    }
+}
+
+pub fn read_slice_memory() -> SliceMemory {
+    read_slice_memory_at(std::path::Path::new("/sys/fs/cgroup"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +249,21 @@ MemAvailable:     102400 kB\n";
             full: PsiMetric { avg10: 12.0, ..Default::default() },
         };
         assert_eq!(cfg.evaluate(Some(healthy), Some(critical_psi)), WatchdogAction::EvictAnyApp);
+    }
+
+    #[test]
+    fn reads_slice_memory_current() {
+        assert_eq!(parse_memory_current("52428800\n"), Some(50));
+        assert_eq!(parse_memory_current("max"), None);
+
+        let root = std::env::temp_dir().join(format!("thingos-cg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (slice, bytes) in [("system-daemon.slice", 20u64 << 20), ("thingos-shell.slice", 48u64 << 20)] {
+            fs::create_dir_all(root.join(slice)).unwrap();
+            fs::write(root.join(slice).join("memory.current"), bytes.to_string()).unwrap();
+        }
+        let m = read_slice_memory_at(&root);
+        assert_eq!(m, SliceMemory { daemon_mb: 20, shell_mb: 48, app_mb: 0 });
+        fs::remove_dir_all(&root).unwrap();
     }
 }

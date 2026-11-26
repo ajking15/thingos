@@ -131,6 +131,7 @@ globalThis.renderWidget = (state, size) => ({
 - `progress`: `{ type: "progress", value: number (0..1), color?: WidgetColor }`
 - `toggle`: `{ type: "toggle", icon: string, active: boolean, action: string }`
 - `button`: `{ type: "button", label?: string, icon?: string, action: string }` (icon-only buttons render as a compact square)
+- `artwork`: `{ type: "artwork", size?: number }`: square album art of the track currently playing (default 64 px; a placeholder tile when nothing has art). It takes no path, so widgets cannot point the shell at arbitrary files.
 - `spacer`: `{ type: "spacer" }`
 
 ### Icons
@@ -138,8 +139,8 @@ Icons are bundled SVGs rendered natively and tinted with the node's color. Suppo
 (`IconName` in `packages/widget-sdk/index.ts`):
 
 `bluetooth` `bulb` `calendar` `cast` `check` `clock` `close` `cloud` `cloud-sun` `dot` `fan`
-`grid` `heart` `home` `lock` `minus` `move` `music` `next` `pause` `play` `plus` `power`
-`prev` `rain` `resize` `settings` `snow` `star` `sun` `thermometer` `unlock` `volume`
+`globe` `grid` `heart` `home` `lock` `minus` `move` `music` `next` `pause` `play` `plus` `power`
+`prev` `rain` `resize` `settings` `snow` `star` `sun` `thermometer` `unlock` `usb` `volume`
 `volume-off` `wifi`
 
 Common aliases also work (`light`/`lamp` → `bulb`, `weather` → `cloud-sun`, `previous` → `prev`,

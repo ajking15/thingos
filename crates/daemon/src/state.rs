@@ -96,6 +96,12 @@ pub struct DaemonState {
     pub last_psi: Option<MemoryPressure>,
     pub media: MediaState,
     pub widgets: HashMap<String, ActiveWidget>,
+    /// Current network link, refreshed by the 1 Hz watchdog.
+    pub network: superbird_protocol::NetworkLink,
+    /// Per-slice memory, refreshed by the 1 Hz watchdog.
+    pub slices: crate::lifecycle::psi::SliceMemory,
+    /// Same controller as `AppState::display`; read synchronously for `display_on`.
+    pub display: Arc<DisplayController>,
 }
 
 /// Cheaply clonable handle shared by every HTTP/WebSocket handler.
@@ -128,7 +134,9 @@ impl AppState {
         );
         let mem = read_proc_meminfo();
         let initial_brightness = 90;
+        let display = DisplayController::discover_default(initial_brightness);
         let inner = Arc::new(Mutex::new(DaemonState {
+            display: display.clone(),
             lifecycle: AppLifecycleManager::new(),
             brightness_pct: initial_brightness,
             ram_used_mb: mem.map(|m| m.used_mb).unwrap_or(118),
@@ -139,16 +147,23 @@ impl AppState {
                 artist: "Tycho".into(),
                 album: "Epoch".into(),
                 artwork_path: None,
+                artwork_file: None,
                 is_playing: true,
                 position_ms: 94_000,
                 duration_ms: 248_000,
                 volume_pct: 68,
             },
             widgets,
+            network: crate::hardware::network::current_link(),
+            slices: crate::lifecycle::psi::read_slice_memory(),
         }));
         let spotify_cfg = SpotifyConfig::from_env(&config.app_base_url);
-        let media_bridge = MediaBridge::start(spotify_cfg, inner.clone(), events.clone());
-        let display = DisplayController::discover_default(initial_brightness);
+        let media_bridge = MediaBridge::start(
+            spotify_cfg,
+            config.apps_dir.join(".artwork-cache"),
+            inner.clone(),
+            events.clone(),
+        );
         let ota = OtaManager::discover_default();
         let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
         Self {
@@ -271,6 +286,19 @@ impl AppState {
                 let mut ticker = tokio::time::interval(cfg.poll_interval);
                 loop {
                     ticker.tick().await;
+
+                    // Network link changes (phone tether up/down, USB cable) update the top bar.
+                    let link = crate::hardware::network::current_link();
+                    {
+                        let mut st = state.inner.lock().await;
+                        if st.network != link {
+                            st.network = link;
+                            let status = status_of(&st, state.media_bridge.avrcp.is_connected());
+                            drop(st);
+                            state.emit(DaemonEvent::SystemStatus(status));
+                        }
+                    }
+
                     let mem = read_proc_meminfo();
                     let psi = read_proc_psi();
                     if mem.is_none() && psi.is_none() {
@@ -283,6 +311,7 @@ impl AppState {
                         st.ram_used_mb = m.used_mb;
                         st.ram_total_mb = m.total_mb;
                     }
+                    st.slices = crate::lifecycle::psi::read_slice_memory();
                     st.last_psi = psi;
 
                     let mut evicted_msg: Option<&'static str> = None;
@@ -550,6 +579,20 @@ impl AppState {
                 self.emit(DaemonEvent::SystemStatus(status));
                 return;
             }
+            ShellCommand::UserActivity => {
+                drop(st);
+                // Resets the idle timer; only report status if the screen actually woke.
+                if self.display.wake().await {
+                    let pct = self.display.status().await.current_brightness_pct;
+                    let status = {
+                        let mut st = self.inner.lock().await;
+                        st.brightness_pct = pct;
+                        status_of(&st, self.media_bridge.avrcp.is_connected())
+                    };
+                    self.emit(DaemonEvent::SystemStatus(status));
+                }
+                return;
+            }
             ShellCommand::WakeDisplay => {
                 drop(st);
                 self.display.wake().await;
@@ -589,10 +632,14 @@ impl AppState {
 fn status_of(st: &DaemonState, bluetooth_connected: bool) -> SystemStatus {
     SystemStatus {
         brightness_pct: st.brightness_pct,
-        wifi_connected: true,
+        display_on: !st.display.is_asleep(),
+        network: st.network,
         bluetooth_connected,
         ram_used_mb: st.ram_used_mb,
         ram_total_mb: st.ram_total_mb,
+        ram_daemon_mb: st.slices.daemon_mb,
+        ram_shell_mb: st.slices.shell_mb,
+        ram_app_mb: st.slices.app_mb,
         active_slot: "A".into(),
         active_app_id: st.lifecycle.active_app(),
         app_frozen: st.lifecycle.is_frozen(),

@@ -25,6 +25,7 @@ pub enum PrimKind {
     Progress,
     Toggle,
     Button,
+    Artwork,
 }
 
 /// A positioned leaf ready to be drawn. Coordinates are logical pixels relative to the
@@ -103,11 +104,11 @@ fn text_width(value: &str, style: WidgetTextStyle) -> f32 {
 
 /// Every icon bundled in `ui/icons/<id>.svg`. Must match the `SbIcon` component in
 /// `ui/main.slint` and `IconName` in `packages/widget-sdk/index.ts`.
-pub const ICON_IDS: [&str; 35] = [
+pub const ICON_IDS: [&str; 37] = [
     "bluetooth", "bulb", "calendar", "cast", "check", "clock", "close", "cloud", "cloud-sun",
-    "dot", "fan", "grid", "heart", "home", "lock", "minus", "move", "music", "next", "pause",
+    "dot", "fan", "globe", "grid", "heart", "home", "lock", "minus", "move", "music", "next", "pause",
     "play", "plus", "power", "prev", "rain", "resize", "settings", "snow", "star", "sun",
-    "thermometer", "unlock", "volume", "volume-off", "wifi",
+    "thermometer", "unlock", "usb", "volume", "volume-off", "wifi",
 ];
 
 /// Resolves a WidgetKit-style icon name (including common aliases) to a bundled icon id.
@@ -130,6 +131,7 @@ pub fn icon_id(name: &str) -> Option<&'static str> {
         "volume-mute" | "mute" | "volume-off" => "volume-off",
         "speaker" | "volume" => "volume",
         "date" | "calendar" => "calendar",
+        "internet" | "network" | "globe" => "globe",
         other => return ICON_IDS.iter().copied().find(|id| *id == other),
     };
     Some(canonical)
@@ -191,6 +193,7 @@ fn measure(node: &WidgetNode) -> (f32, f32) {
             };
             (w, BUTTON_H)
         }
+        WidgetNode::Artwork { size } => (*size as f32, *size as f32),
         WidgetNode::Spacer => (0.0, 0.0),
     }
 }
@@ -199,12 +202,23 @@ fn measure(node: &WidgetNode) -> (f32, f32) {
 fn keeps_intrinsic_width(node: &WidgetNode) -> bool {
     matches!(
         node,
-        WidgetNode::Icon { .. } | WidgetNode::Toggle { .. } | WidgetNode::Button { .. }
+        WidgetNode::Icon { .. }
+            | WidgetNode::Toggle { .. }
+            | WidgetNode::Button { .. }
+            | WidgetNode::Artwork { .. }
     )
 }
 
+/// Row children that absorb free horizontal space: spacers, progress bars, and columns
+/// that hold a progress bar (so a bar inside a text column spans the card, not the title).
 fn grows_in_row(node: &WidgetNode) -> bool {
-    matches!(node, WidgetNode::Spacer | WidgetNode::Progress { .. })
+    match node {
+        WidgetNode::Spacer | WidgetNode::Progress { .. } => true,
+        WidgetNode::Column { children, .. } => {
+            children.iter().any(|c| matches!(c, WidgetNode::Progress { .. }))
+        }
+        _ => false,
+    }
 }
 
 fn shrinks_in_row(node: &WidgetNode) -> bool {
@@ -284,6 +298,11 @@ fn place(node: &WidgetNode, x: f32, y: f32, w: f32, h: f32, root: bool, out: &mu
             p.style = WidgetTextStyle::Body;
             p.action = action.clone();
             out.push(p);
+        }
+        WidgetNode::Artwork { .. } => {
+            // Always square: shrink to whichever side the parent constrained.
+            let side = w.min(h);
+            out.push(Prim::new(PrimKind::Artwork, x, y, side, side));
         }
         WidgetNode::Spacer => {}
     }
@@ -528,6 +547,31 @@ mod tests {
         assert_eq!(prims[0].icon, "");
         assert_eq!(prims[0].text, "G");
         assert_eq!(icon_fallback("  "), "?");
+    }
+
+    #[test]
+    fn column_with_progress_fills_row() {
+        let tree = WidgetNode::Row {
+            gap: 10,
+            space_between: false,
+            children: vec![
+                WidgetNode::Artwork { size: 60 },
+                WidgetNode::Column {
+                    gap: 4,
+                    children: vec![
+                        text("Short", WidgetTextStyle::Title),
+                        WidgetNode::Progress {
+                            value: 0.5,
+                            color: WidgetColor::Primary,
+                        },
+                    ],
+                },
+            ],
+        };
+        let prims = layout(&tree, 300.0, 80.0);
+        let bar = prims.iter().find(|p| p.kind == PrimKind::Progress).unwrap();
+        assert_eq!(bar.x, 70.0);
+        assert_eq!(bar.x + bar.w, 300.0, "progress spans to the row's end");
     }
 
     #[test]

@@ -8,9 +8,9 @@ export type WidgetColor = "primary" | "muted" | "accent" | "amber" | "emerald" |
  */
 export type IconName =
   | "bluetooth" | "bulb" | "calendar" | "cast" | "check" | "clock" | "close" | "cloud"
-  | "cloud-sun" | "dot" | "fan" | "grid" | "heart" | "home" | "lock" | "minus" | "move"
+  | "cloud-sun" | "dot" | "fan" | "globe" | "grid" | "heart" | "home" | "lock" | "minus" | "move"
   | "music" | "next" | "pause" | "play" | "plus" | "power" | "prev" | "rain" | "resize"
-  | "settings" | "snow" | "star" | "sun" | "thermometer" | "unlock" | "volume"
+  | "settings" | "snow" | "star" | "sun" | "thermometer" | "unlock" | "usb" | "volume"
   | "volume-off" | "wifi";
 
 export type WidgetNode =
@@ -21,6 +21,8 @@ export type WidgetNode =
   | { type: "progress"; value: number; color?: WidgetColor }
   | { type: "toggle"; icon: IconName | (string & {}); active: boolean; action: string }
   | { type: "button"; label?: string; icon?: IconName | (string & {}); action: string }
+  /** Album art of the track currently playing (placeholder when none). Square, `size` px. */
+  | { type: "artwork"; size?: number }
   | { type: "spacer" };
 
 export interface WidgetDefinition<TState = Record<string, unknown>> {
