@@ -34,10 +34,29 @@ async function render(): Promise<void> {
       <h2>Bluetooth Pairing (BlueZ AVRCP)</h2>
       <div class="card">
         <div>Connected Phone: <strong>${btDevice}</strong></div>
-        <div style="font-size:13px;color:#94a3b8">Pair your iPhone or Android device with <strong>ThingOS</strong> for offline AVRCP Now Playing and playback controls.</div>
+        <div style="font-size:13px;color:#94a3b8">Pair your iPhone or Android device with this Car Thing (it shows up as <strong>ThingOS-…</strong>) for Now Playing and playback controls.</div>
         <button class="btn" id="pairBtn">Enable Discovery (120s)</button>
         <div class="status">${message}</div>
+      </div>
+      <div class="card">
+        <div><strong>Phone setup</strong></div>
+        <div style="font-size:13px;color:#94a3b8">Set up with a different phone, or change the time zone and weather city. You'll confirm on the Car Thing screen.</div>
+        <button class="btn" id="rerunBtn">Set up phone again</button>
+        <div class="status" id="rerunStatus"></div>
       </div>`;
+    document.getElementById("rerunBtn")!.onclick = async () => {
+      const status = document.getElementById("rerunStatus")!;
+      try {
+        // Only asks: superbirdd brings the home screen forward and the user confirms there.
+        const res = await fetch("/api/system/setup/request", { method: "POST" });
+        const body = await res.json().catch(() => ({}));
+        status.textContent = res.ok
+          ? "Confirm on the Car Thing screen: click the dial to start, or press Back to cancel."
+          : String(body.error || `Request failed (HTTP ${res.status}).`);
+      } catch {
+        status.textContent = "Could not reach superbirdd.";
+      }
+    };
     document.getElementById("pairBtn")!.onclick = async () => {
       try {
         const res = await fetch("/api/bluetooth/discoverable", {

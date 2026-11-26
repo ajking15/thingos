@@ -42,6 +42,8 @@ const MAX_SWU_BYTES: usize = 256 * 1024 * 1024;
 /// app assets and the permission-filtered per-app WebSocket (no install/admin endpoints).
 pub fn app_runtime_router(state: AppState) -> Router {
     Router::new()
+        // Apps can only *ask*; the shell gets a physical confirmation on the device.
+        .route("/api/system/setup/request", post(setup_restart_request))
         .route("/api/apps/{id}/ws", get(app_ws))
         .route("/api/apps/{id}/kv", get(app_kv_get).put(app_kv_set).delete(app_kv_delete))
         .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
@@ -479,6 +481,19 @@ async fn setup_submit(
     Ok(Json(json!({ "ok": true, "notes": notes, "admin_token": state.config.admin_token })))
 }
 
+/// The Settings app's "Set up phone again". All web apps share one origin, so this can't be
+/// restricted to Settings; instead it only triggers an on-device confirmation (rate-limited).
+async fn setup_restart_request(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.request_setup_restart().await {
+        Ok(Json(json!({ "pending_confirmation": true })))
+    } else {
+        Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Setup is already running, or was just requested. Check the Car Thing screen.",
+        ))
+    }
+}
+
 /// Dev/test only: injects a hardware `InputEvent` (button press or dial tick) exactly as
 /// if it came from evdev, so UI flows can be scripted without a device. Disabled unless
 /// `SUPERBIRD_DEV_INPUT=1`; device units never set it.
@@ -513,14 +528,14 @@ async fn bluetooth_discoverable(
     let hardware_applied = state
         .media_bridge
         .avrcp
-        .set_discoverable(body.timeout_secs)
+        .set_discoverable(body.timeout_secs, state.onboarding.device_name())
         .await
         .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
     Ok(Json(json!({
         "discoverable": body.timeout_secs > 0,
         "timeout_secs": body.timeout_secs,
         "hardware_applied": hardware_applied,
-        "alias": "ThingOS",
+        "alias": state.onboarding.device_name(),
     })))
 }
 

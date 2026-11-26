@@ -173,6 +173,9 @@ pub enum DaemonEvent {
     AgendaUpdated { next: Option<AgendaItem> },
     /// First-boot setup progress; `step == Done` once complete.
     OnboardingUpdated(OnboardingState),
+    /// An app (the Settings app) asked to run phone setup again. The shell must get a
+    /// physical confirmation on the device before sending `RestartOnboarding`.
+    SetupRestartRequested,
     WidgetUpdated(WidgetSnapshot),
     AppsChanged { apps: Vec<AppManifest> },
     /// A `.ctapp` bundle was (re)installed via `POST /api/apps/install`.
@@ -215,6 +218,8 @@ pub enum ShellCommand {
     ConfirmPairing { accept: bool },
     /// Skip first-boot setup (it can be re-run later).
     SkipOnboarding,
+    /// Run phone setup again, after the user confirmed on the device.
+    RestartOnboarding,
 }
 
 fn default_true() -> bool {

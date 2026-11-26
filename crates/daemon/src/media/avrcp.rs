@@ -119,9 +119,10 @@ impl AvrcpBridge {
         self.cmd_tx.send(cmd).is_ok()
     }
 
-    /// Enables BlueZ `org.bluez.Adapter1` discovery & pairing (`Alias = "ThingOS"`) for
-    /// `timeout_secs` seconds on Linux. Returns `Ok(true)` on Linux or `Ok(false)` in host dev mode.
-    pub async fn set_discoverable(&self, timeout_secs: u32) -> anyhow::Result<bool> {
+    /// Enables BlueZ `org.bluez.Adapter1` discovery & pairing under `alias` (the device's
+    /// `ThingOS-XXXX` name, same as first-boot setup) for `timeout_secs` seconds on Linux.
+    /// Returns `Ok(true)` on Linux or `Ok(false)` in host dev mode.
+    pub async fn set_discoverable(&self, timeout_secs: u32, alias: &str) -> anyhow::Result<bool> {
         #[cfg(target_os = "linux")]
         {
             use zbus::zvariant::Value;
@@ -134,7 +135,7 @@ impl AvrcpBridge {
             )
             .await?;
             let _: () = proxy
-                .call("Set", &("org.bluez.Adapter1", "Alias", Value::from("ThingOS")))
+                .call("Set", &("org.bluez.Adapter1", "Alias", Value::from(alias)))
                 .await?;
             let _: () = proxy
                 .call("Set", &("org.bluez.Adapter1", "Powered", Value::Bool(true)))
@@ -163,7 +164,7 @@ impl AvrcpBridge {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            info!(timeout_secs, "Host dev mode: simulated BlueZ discovery enable");
+            info!(timeout_secs, %alias, "Host dev mode: simulated BlueZ discovery enable");
             Ok(false)
         }
     }

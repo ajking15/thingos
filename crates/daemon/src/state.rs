@@ -199,6 +199,23 @@ impl AppState {
         }
     }
 
+    /// An app asked to run phone setup again: bring the home screen forward (pausing the
+    /// app) and ask the shell to confirm on the device. Returns `false` if refused (setup
+    /// already running, or asked within the last 10 s).
+    pub async fn request_setup_restart(&self) -> bool {
+        if !self.onboarding.request_restart().await {
+            return false;
+        }
+        let status = {
+            let mut st = self.inner.lock().await;
+            let _ = st.lifecycle.freeze_active().await;
+            status_of(&st, self.media_bridge.avrcp.is_connected())
+        };
+        self.emit(DaemonEvent::SystemStatus(status));
+        self.emit(DaemonEvent::SetupRestartRequested);
+        true
+    }
+
     /// Keeps the shell's onboarding screen current (network up/down, phone paired) and, on
     /// Linux, runs the Bluetooth pairing agent and tethering (`hardware::bt_setup`).
     pub fn start_onboarding(&self) {
@@ -630,6 +647,12 @@ impl AppState {
             ShellCommand::ConfirmPairing { accept } => {
                 drop(st);
                 self.onboarding.answer_pairing(accept).await;
+                return;
+            }
+            ShellCommand::RestartOnboarding => {
+                let network = st.network;
+                drop(st);
+                self.onboarding.restart(network).await;
                 return;
             }
             ShellCommand::SkipOnboarding => {

@@ -499,6 +499,12 @@ fn main() -> Result<()> {
                                     }
                                     changed = true;
                                 }
+                                DaemonEvent::SetupRestartRequested => {
+                                    ui.set_cc_open(false);
+                                    ui.set_library_open(false);
+                                    ui.set_standby_open(false);
+                                    ui.set_setup_confirm_visible(true);
+                                }
                                 DaemonEvent::AgendaUpdated { next } => {
                                     st.next_event = next;
                                     changed = true;
@@ -521,6 +527,19 @@ fn main() -> Result<()> {
                                 }
                                 DaemonEvent::Input(input) => {
                                     drop(st);
+                                    // The "set up again?" dialog takes the dial click / Back.
+                                    if ui.get_setup_confirm_visible() {
+                                        match input {
+                                            InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } => {
+                                                ui.invoke_setup_confirm_answer(true);
+                                            }
+                                            InputEvent::Button { button: HardwareButton::Back, kind: PressKind::Short } => {
+                                                ui.invoke_setup_confirm_answer(false);
+                                            }
+                                            _ => {}
+                                        }
+                                        continue;
+                                    }
                                     // During first-boot setup the dial click / Back answer a
                                     // pairing request; everything else waits until setup ends.
                                     if ui.get_onboarding_visible() {
@@ -933,6 +952,7 @@ fn main() -> Result<()> {
                 // Ambient StandBy Night Clock idle trigger
                 if standby_after_ticks > 0
                     && !ui.get_onboarding_visible()
+                && !ui.get_setup_confirm_visible()
                     && !ui.get_standby_open()
                     && !ui.get_cc_open()
                     && !state.borrow().edit_mode
@@ -1386,6 +1406,19 @@ fn main() -> Result<()> {
                         ui.set_toast_text(SharedString::from(format!("{} is not installed", slot.name)));
                     }
                 }
+            }
+        });
+    }
+
+    // "Set up a phone again?" answer: only a confirmation on the device restarts setup.
+    {
+        let ui_weak = ui.as_weak();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_setup_confirm_answer(move |accept| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_setup_confirm_visible(false);
+            if accept {
+                let _ = ipc_tx.send(ShellCommand::RestartOnboarding);
             }
         });
     }

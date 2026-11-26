@@ -15,7 +15,7 @@
 
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use superbird_protocol::{DaemonEvent, NetworkLink, OnboardingState, OnboardingStep};
@@ -29,6 +29,8 @@ const CODE_LEN: usize = 6;
 const MAX_FAILED_CODES: u32 = 10;
 /// How long a pairing confirmation waits for the user.
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(60);
+/// Minimum spacing between "run setup again" prompts an app can trigger.
+const RESTART_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Pure step logic, see module docs.
 pub fn derive_step(done: bool, phone_paired: bool, network: NetworkLink) -> OnboardingStep {
@@ -161,6 +163,7 @@ struct Inner {
     passkey: Option<u32>,
     pending: Option<oneshot::Sender<bool>>,
     last_sent: Option<OnboardingState>,
+    last_restart_request: Option<Instant>,
 }
 
 pub struct Onboarding {
@@ -198,6 +201,7 @@ impl Onboarding {
                 passkey: None,
                 pending: None,
                 last_sent: None,
+                last_restart_request: None,
             }),
         }
     }
@@ -277,6 +281,39 @@ impl Onboarding {
             warn!(%err, path = %self.path.display(), "Could not persist onboarding state");
         }
         info!("First-boot setup complete");
+        self.publish(network).await;
+    }
+
+    /// An app asked to run setup again. Returns `false` while setup is already running or if
+    /// the last request was under 10 s ago (so an app can't nag the user with prompts).
+    pub async fn request_restart(&self) -> bool {
+        let mut g = self.inner.lock().await;
+        if !g.done {
+            return false;
+        }
+        let now = Instant::now();
+        if g.last_restart_request.is_some_and(|t| now.duration_since(t) < RESTART_REQUEST_INTERVAL) {
+            return false;
+        }
+        g.last_restart_request = Some(now);
+        true
+    }
+
+    /// Runs setup again (user confirmed on the device): new one-time code, wrong-code counter
+    /// reset, Bluetooth pairing open again. Persisted so a reboot resumes setup.
+    pub async fn restart(&self, network: NetworkLink) {
+        {
+            let mut g = self.inner.lock().await;
+            g.done = false;
+            g.code = new_code();
+            g.failed = 0;
+            g.passkey = None;
+        }
+        let raw = serde_json::to_string_pretty(&Persisted { done: false }).unwrap_or_default();
+        if let Err(err) = std::fs::write(&self.path, raw) {
+            warn!(%err, path = %self.path.display(), "Could not persist onboarding state");
+        }
+        info!("Phone setup restarted");
         self.publish(network).await;
     }
 
@@ -384,6 +421,28 @@ mod tests {
         onb.answer_pairing(true).await;
         assert!(waiter.await.unwrap());
         assert_eq!(onb.state(NetworkLink::Offline).await.passkey, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn restart_reopens_setup_with_a_new_code() {
+        let dir = temp_dir("restart");
+        let (tx, _rx) = broadcast::channel(16);
+        let onb = Onboarding::new(&dir, 8891, tx.clone());
+        assert!(!onb.request_restart().await, "nothing to restart while setup is pending");
+        onb.complete(NetworkLink::Usb).await;
+
+        assert!(onb.request_restart().await);
+        assert!(!onb.request_restart().await, "rate-limited");
+
+        let old_code = onb.inner.lock().await.code.clone();
+        onb.restart(NetworkLink::Usb).await;
+        let s = onb.state(NetworkLink::Usb).await;
+        assert_eq!(s.step, OnboardingStep::FinishOnPhone);
+        assert_ne!(s.setup_code, old_code, "a fresh one-time code");
+        assert_eq!(onb.check_code(&old_code).await, Err(CodeError::Wrong));
+        assert_eq!(onb.check_code(&s.setup_code).await, Ok(()));
+        assert!(!Onboarding::new(&dir, 8891, tx).is_done().await, "restart survives a reboot");
         let _ = std::fs::remove_dir_all(dir);
     }
 
