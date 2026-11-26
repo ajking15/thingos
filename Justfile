@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-device_host := env_var_or_default("SUPERBIRD_HOST", "superbird.local")
+device_host := env_var_or_default("SUPERBIRD_HOST", "thingos.local")
 
 # Run daemon + native 800x480 Slint ThingOS shell locally on macOS/Linux
 dev:
@@ -27,6 +27,10 @@ push-bandaid: build-device
     scp target/aarch64-unknown-linux-gnu/release/superbirdd root@{{device_host}}:/bandaid/bin/superbirdd.new
     scp target/aarch64-unknown-linux-gnu/release/superbird-shell root@{{device_host}}:/bandaid/bin/superbird-shell.new
     ssh root@{{device_host}} 'mv /bandaid/bin/superbirdd.new /bandaid/bin/superbirdd && mv /bandaid/bin/superbird-shell.new /bandaid/bin/superbird-shell && systemctl restart superbirdd superbird-shell'
+
+# Dump load, memory, GPU/renderer, service state and logs from the device (dev image; needs SSH)
+diag:
+    ssh root@{{device_host}} sh -s < scripts/device-diag.sh | tee device-diag.txt
 
 # Build all first-party .ctapp bundles into ./dist/
 build-apps:

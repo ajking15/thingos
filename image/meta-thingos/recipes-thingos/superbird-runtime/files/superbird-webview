@@ -15,7 +15,6 @@ fi
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/superbird}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
-export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-panfrost}"
 export WPE_BROWSER_APP_ID="superbird-webview"
 export WEBKIT_DISABLE_COMPOSITING_MODE=0
 
