@@ -2,6 +2,8 @@
 Description=ThingOS OOM-Protected System Daemon Slice
 
 [Slice]
-MemoryHigh=32M
-MemoryMax=40M
+# superbirdd idles near 17 MB; leave room for calendar fetches (up to 4 MB ICS),
+# app installs and Bluetooth, since an OOM kill here takes away all input.
+MemoryHigh=64M
+MemoryMax=96M
 CPUWeight=200

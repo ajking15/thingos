@@ -22,7 +22,10 @@ anyhow = "1.0"
 uuid = { version = "1.11", features = ["v7", "serde"] }
 sha2 = "0.10"
 hex = "0.4"
-zip = "2.2"
+# Only stored and deflated entries (see packages/cli/src/zip.ts). The default features pull
+# in bzip2/lzma/xz/zstd, and bzip2-sys links the build host's libbz2 when pkg-config finds
+# it. CI builds on Ubuntu, whose libbz2.so.1.0 is not on the Yocto image (Yocto: libbz2.so.1).
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 rquickjs = { version = "0.8", features = ["bindgen", "futures"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
