@@ -138,10 +138,10 @@ globalThis.renderWidget = (state, size) => ({
 Icons are bundled SVGs rendered natively and tinted with the node's color. Supported names
 (`IconName` in `packages/widget-sdk/index.ts`):
 
-`bluetooth` `bulb` `calendar` `cast` `check` `clock` `close` `cloud` `cloud-sun` `dot` `fan`
-`globe` `grid` `heart` `home` `lock` `mic` `minus` `move` `music` `next` `pause` `play` `plus` `power`
-`prev` `rain` `resize` `settings` `snow` `star` `sun` `thermometer` `unlock` `usb` `volume`
-`volume-off` `wifi`
+`bluetooth` `bulb` `calendar` `cast` `check` `chevron-left` `clock` `close` `cloud` `cloud-sun`
+`dot` `drop` `fan` `globe` `grid` `heart` `home` `lock` `mic` `minus` `move` `music` `next` `pause`
+`phone` `play` `plus` `power` `prev` `rain` `refresh` `resize` `settings` `snow` `speaker` `star`
+`sun` `thermometer` `unlock` `usb` `volume` `volume-off` `wifi` `wind`
 
 Common aliases also work (`light`/`lamp` → `bulb`, `weather` → `cloud-sun`, `previous` → `prev`,
 `gear` → `settings`, `mute` → `volume-off`, …). An unknown name renders its first letter.

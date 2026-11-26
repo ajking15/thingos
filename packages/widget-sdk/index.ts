@@ -7,11 +7,11 @@ export type WidgetColor = "primary" | "muted" | "accent" | "amber" | "emerald" |
  * "weather" or "volume-mute" are also accepted; unknown names render the first letter.
  */
 export type IconName =
-  | "bluetooth" | "bulb" | "calendar" | "cast" | "check" | "clock" | "close" | "cloud"
-  | "cloud-sun" | "dot" | "fan" | "globe" | "grid" | "heart" | "home" | "lock" | "mic" | "minus" | "move"
-  | "music" | "next" | "pause" | "play" | "plus" | "power" | "prev" | "rain" | "resize"
-  | "settings" | "snow" | "star" | "sun" | "thermometer" | "unlock" | "usb" | "volume"
-  | "volume-off" | "wifi";
+  | "bluetooth" | "bulb" | "calendar" | "cast" | "check" | "chevron-left" | "clock" | "close" | "cloud"
+  | "cloud-sun" | "dot" | "drop" | "fan" | "globe" | "grid" | "heart" | "home" | "lock" | "mic" | "minus"
+  | "move" | "music" | "next" | "pause" | "phone" | "play" | "plus" | "power" | "prev" | "rain" | "refresh"
+  | "resize" | "settings" | "snow" | "speaker" | "star" | "sun" | "thermometer" | "unlock" | "usb"
+  | "volume" | "volume-off" | "wifi" | "wind";
 
 export type WidgetNode =
   | { type: "column"; gap?: number; children: WidgetNode[] }

@@ -103,12 +103,12 @@ fn text_width(value: &str, style: WidgetTextStyle) -> f32 {
 }
 
 /// Every icon bundled in `ui/icons/<id>.svg`. Must match the `SbIcon` component in
-/// `ui/main.slint` and `IconName` in `packages/widget-sdk/index.ts`.
-pub const ICON_IDS: [&str; 38] = [
-    "bluetooth", "bulb", "calendar", "cast", "check", "clock", "close", "cloud", "cloud-sun",
-    "dot", "fan", "globe", "grid", "heart", "home", "lock", "mic", "minus", "move", "music", "next", "pause",
-    "play", "plus", "power", "prev", "rain", "resize", "settings", "snow", "star", "sun",
-    "thermometer", "unlock", "usb", "volume", "volume-off", "wifi",
+/// `ui/common.slint` and `IconName` in `packages/widget-sdk/index.ts`.
+pub const ICON_IDS: [&str; 44] = [
+    "bluetooth", "bulb", "calendar", "cast", "check", "chevron-left", "clock", "close", "cloud", "cloud-sun",
+    "dot", "drop", "fan", "globe", "grid", "heart", "home", "lock", "mic", "minus", "move", "music", "next",
+    "pause", "phone", "play", "plus", "power", "prev", "rain", "refresh", "resize", "settings", "snow",
+    "speaker", "star", "sun", "thermometer", "unlock", "usb", "volume", "volume-off", "wifi", "wind",
 ];
 
 /// Resolves a WidgetKit-style icon name (including common aliases) to a bundled icon id.
@@ -129,7 +129,10 @@ pub fn icon_id(name: &str) -> Option<&'static str> {
         "apps" | "grid" => "grid",
         "gear" | "settings" | "sliders" => "settings",
         "volume-mute" | "mute" | "volume-off" => "volume-off",
-        "speaker" | "volume" => "volume",
+        "volume" | "sound" => "volume",
+        "smartphone" | "mobile" | "phone" => "phone",
+        "reload" | "sync" | "refresh" => "refresh",
+        "humidity" | "water" | "drop" => "drop",
         "date" | "calendar" => "calendar",
         "microphone" | "voice" | "mic" => "mic",
         "internet" | "network" | "globe" => "globe",
@@ -528,11 +531,11 @@ mod tests {
 
     #[test]
     fn every_icon_id_is_wired_in_slint() {
-        let slint = include_str!("../ui/main.slint");
+        let slint = include_str!("../ui/common.slint");
         for id in ICON_IDS {
             assert!(
                 slint.contains(&format!("@image-url(\"icons/{id}.svg\")")),
-                "SbIcon in main.slint does not map {id}"
+                "SbIcon in common.slint does not map {id}"
             );
         }
     }

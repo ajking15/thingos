@@ -3,20 +3,30 @@
   "name": "Calendar",
   "version": "0.1.0",
   "icon": "assets/icon.png",
-  "description": "Live Clock & Today's Agenda for ThingOS",
-  "app": {
-    "entry": "app/index.html",
-    "runtime": "web"
-  },
+  "description": "Clock & agenda widget for ThingOS (the full Calendar screen is built into the shell)",
   "widgets": [
     {
       "id": "clock-agenda",
       "title": "Clock & Agenda",
       "entry": "widgets/agenda.mjs",
-      "sizes": ["2x1", "3x1", "4x1", "3x2"],
+      "sizes": [
+        "2x1",
+        "3x1",
+        "4x1",
+        "3x2"
+      ],
       "refresh_seconds": 60
     }
   ],
-  "permissions": ["kv"],
-  "config": []
+  "permissions": [
+    "kv"
+  ],
+  "config": [
+    {
+      "key": "ics_url",
+      "label": "Calendar link (.ics)",
+      "type": "url",
+      "required": false
+    }
+  ]
 }
