@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use superbird_protocol::{
-    AgendaItem, AppManifest, MediaState, NetworkLink, WeatherState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
+    AgendaItem, AppManifest, MediaState, NetworkLink, OnboardingState, WeatherState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
     WidgetTextStyle,
 };
 use uuid::Uuid;
@@ -109,6 +109,8 @@ pub struct HomescreenState {
     pub next_event: Option<AgendaItem>,
     /// Persisted wallpaper choice (`wallpaper::Wallpaper::key`).
     pub wallpaper: Option<String>,
+    /// First-boot phone setup, as reported by superbirdd (`None` until connected).
+    pub onboarding: Option<OnboardingState>,
     pub bluetooth_connected: bool,
     /// App running in (or frozen in) `app-runtime.slice`, for the dock indicator.
     pub active_app_id: Option<Uuid>,
@@ -159,6 +161,7 @@ impl HomescreenState {
             weather_note: Some("Connecting to ThingOS…".into()),
             next_event: None,
             wallpaper,
+            onboarding: None,
             bluetooth_connected: false,
             active_app_id: None,
             app_frozen: false,

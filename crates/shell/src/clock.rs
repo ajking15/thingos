@@ -2,7 +2,7 @@
 //!
 //! Uses the system time zone (`/etc/localtime` on the device, set by onboarding / timedatectl).
 
-use chrono::{Datelike, Local, NaiveDateTime, Timelike};
+use chrono::{Datelike, NaiveDateTime, Timelike};
 use superbird_protocol::AgendaItem;
 
 /// "10:42" (12-hour, no AM/PM, as in the prototype) or "22:42" with `h24`.
@@ -40,9 +40,36 @@ pub fn date_line(now: &NaiveDateTime, next: Option<&AgendaItem>) -> String {
     }
 }
 
+/// Current local time that follows time-zone changes without a restart.
+///
+/// chrono's `Local` only reloads the zone when the `/etc/localtime` symlink's own mtime
+/// changes. On the device that symlink is fixed and systemd-timedated re-points
+/// `/var/lib/timezone/localtime` behind it, so `Local` would stay on the old zone. glibc's
+/// `tzset()` (with `TZ` unset) re-reads `/etc/localtime` when the file it resolves to changes,
+/// so the offset comes from `tzset` + `localtime_r` instead. No environment is modified.
 pub fn now_local() -> NaiveDateTime {
-    Local::now().naive_local()
+    // POSIX; present in glibc and macOS libc, but not exported by the `libc` crate everywhere.
+    extern "C" {
+        fn tzset();
+    }
+    let now = chrono::Utc::now();
+    let secs = now.timestamp() as libc::time_t;
+    // SAFETY: `tzset` and `localtime_r` only read process state; `tm` is a plain C struct
+    // that `localtime_r` fills in, and we check its return value before using it.
+    let offset_secs = unsafe {
+        tzset();
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&secs, &mut tm).is_null() {
+            0
+        } else {
+            tm.tm_gmtoff as i32
+        }
+    };
+    let offset = chrono::FixedOffset::east_opt(offset_secs)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero offset is valid"));
+    now.with_timezone(&offset).naive_local()
 }
+
 
 /// `SUPERBIRD_CLOCK_24H=1` switches to 24-hour time.
 pub fn use_24h() -> bool {
@@ -56,6 +83,14 @@ mod tests {
 
     fn at(h: u32, m: u32) -> NaiveDateTime {
         NaiveDate::from_ymd_opt(2026, 11, 25).unwrap().and_hms_opt(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn local_time_matches_the_system_zone() {
+        let ours = now_local();
+        let chrono_local = chrono::Local::now().naive_local();
+        let drift = (ours - chrono_local).num_seconds().abs();
+        assert!(drift <= 2, "offset disagrees with the system zone by {drift}s");
     }
 
     #[test]

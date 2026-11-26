@@ -111,6 +111,23 @@ Goal: the device looks like the prototype render.
 
 **Done when:** a side-by-side capture of device and prototype matches on layout, icons, dock, top bar, CC and drawer; no missing glyphs anywhere.
 
+**Phone setup follow-ups (3.1), needed before it works on a device:**
+
+- ~~**Image prerequisites.**~~ Done on `claude/image-bringup`: kernel `CONFIG_BT_BNEP=y`
+  and DHCP on `bnep*` added. Already provided by meta-superbird: `tzdata`, a writable time
+  zone for `timedatectl` (`superbird-timezone`), BCM20703A2 bring-up (`superbird-bluetooth`),
+  BlueZ network profiles, systemd networkd/resolved/timedated.
+- ~~**Clock follows a time zone change live.**~~ Done: shell and daemon read the offset via
+  `tzset`/`localtime_r` (chrono's `Local` misses the device's symlink layout); verified on
+  Linux with the device's `/etc/localtime` chain.
+- **Verify on real phones** that the phone can open the device's address on its own hotspot
+  (iPhone Personal Hotspot and Android Bluetooth tethering). If not, fall back to
+  `SUPERBIRD_SETUP_HOST=thingos.local` over USB.
+- **Spotify login can't go through the phone as-is:** Spotify only accepts HTTPS or loopback
+  redirect URIs, and the phone can't reach the device's loopback. Needs an HTTPS redirect
+  relay (or AVRCP-only media) — decision needed.
+- **Re-run setup** from the Settings app (currently only by deleting `onboarding.json`).
+
 **Progress (host-verified with screenshots, not yet on device):** 2.1–2.9 are implemented
 (branches `claude/superbird-tvos-analysis-6e2853` and `claude/shell-visuals`). 2.10 (motion
 pass on device) remains. Follow-ups found along the way:
@@ -130,7 +147,7 @@ pass on device) remains. Follow-ups found along the way:
 
 | Task | Change | Size |
 |---|---|---|
-| 3.1 | **First-boot onboarding.** No keyboard and no Wi-Fi: pair the phone over Bluetooth, enable PAN tethering, then show a QR code that opens a setup page served by the daemon (reachable over the tether or USB-NCM) for timezone, location and Spotify login | L |
+| 3.1 | **First-boot onboarding.** No keyboard and no Wi-Fi: pair the phone over Bluetooth, enable PAN tethering, then show a QR code that opens a setup page served by the daemon (reachable over the tether or USB-NCM) for timezone, location and Spotify login. **Implemented** (branch `claude/phone-setup`): onboarding screen, BlueZ pairing agent with on-screen passkey, tethering connect, one-time-code setup page (time zone, weather city/units). Not yet run on hardware; see the follow-ups below | L |
 | 3.2 | ~~Weather: daemon-side fetch + cache from the chosen provider using configured location; built-in widget reads it~~ **Done** (Open-Meteo, city from the Weather app config; also feeds the Weather app's widget) | M |
 | 3.3 | Calendar: next-event line in the clock widget, agenda widget from the chosen source. **Partly done:** next event comes from the agenda entered in the Calendar app; an external source (ICS / CalDAV / Google) is still open | M |
 | 3.4 | Spotify: PKCE login via the QR flow; Now Playing from Web API when online, AVRCP when only BT is available | M |

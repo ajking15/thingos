@@ -30,6 +30,12 @@ config (`PUT /api/apps/<weather-id>/config {"city":"Manvel, TX","units":"F"}`, o
 only the city name and its coordinates leave the device. The clock card's "Next:" line is the next item
 saved in the Calendar app's agenda for today.
 
+**First-boot phone setup.** Until setup is finished (`<state dir>/onboarding.json`), the shell shows a
+three-step screen: pair the phone over Bluetooth (confirm the passkey with the dial), turn on the phone's
+Bluetooth tethering, then scan the QR code to open `/setup` on the phone and pick time zone and weather
+city. The page is authorized by the one-time code on screen. In host dev the network is already up, so it
+starts at the QR step; open the URL locally, tap "Skip setup", or set `SUPERBIRD_SKIP_ONBOARDING=1`.
+
 **Simulating hardware input in host dev.** Start the daemon with `SUPERBIRD_DEV_INPUT=1` to enable
 `POST /api/dev/input`, which forwards an `InputEvent` to the shell exactly like a real button press or
 dial tick (it is disabled otherwise and never enabled on device):

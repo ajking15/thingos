@@ -120,6 +120,8 @@ pub struct AppState {
     pub display: Arc<DisplayController>,
     pub ota: Arc<OtaManager>,
     pub cast: Arc<CastManager>,
+    /// First-boot phone setup (see `onboarding.rs`).
+    pub onboarding: Arc<crate::onboarding::Onboarding>,
 }
 
 impl AppState {
@@ -170,6 +172,19 @@ impl AppState {
         );
         let ota = OtaManager::discover_default();
         let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
+        // State lives next to an `apps` dir (/var/lib/thingos on device, ./data in host dev);
+        // any other apps dir (e.g. a test temp dir) keeps it inside, never in a shared parent.
+        let state_dir = match (config.apps_dir.file_name(), config.apps_dir.parent()) {
+            (Some(name), Some(parent)) if name == "apps" => parent.to_path_buf(),
+            _ => config.apps_dir.clone(),
+        };
+        let port = config
+            .bind_addr
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(8891);
+        let onboarding = Arc::new(crate::onboarding::Onboarding::new(&state_dir, port, events.clone()));
         Self {
             inner,
             events,
@@ -180,7 +195,24 @@ impl AppState {
             display,
             ota,
             cast,
+            onboarding,
         }
+    }
+
+    /// Keeps the shell's onboarding screen current (network up/down, phone paired) and, on
+    /// Linux, runs the Bluetooth pairing agent and tethering (`hardware::bt_setup`).
+    pub fn start_onboarding(&self) {
+        #[cfg(target_os = "linux")]
+        crate::hardware::bt_setup::spawn(self.clone());
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                let network = state.inner.lock().await.network;
+                state.onboarding.publish(network).await;
+            }
+        });
     }
 
     /// Starts the Linux hardware drivers (evdev input FSM, backlight auto-dim/sleep watchdog,
@@ -402,6 +434,7 @@ impl AppState {
             DaemonEvent::SystemStatus(status_of(&st, bt)),
             st.today.weather_event(),
             st.today.agenda_event(),
+            DaemonEvent::OnboardingUpdated(self.onboarding.state(st.network).await),
         ];
         let ids: Vec<String> = st.widgets.keys().cloned().collect();
         for id in ids {
@@ -592,6 +625,17 @@ impl AppState {
                     status_of(&st, self.media_bridge.avrcp.is_connected())
                 };
                 self.emit(DaemonEvent::SystemStatus(status));
+                return;
+            }
+            ShellCommand::ConfirmPairing { accept } => {
+                drop(st);
+                self.onboarding.answer_pairing(accept).await;
+                return;
+            }
+            ShellCommand::SkipOnboarding => {
+                let network = st.network;
+                drop(st);
+                self.onboarding.complete(network).await;
                 return;
             }
             ShellCommand::UserActivity => {

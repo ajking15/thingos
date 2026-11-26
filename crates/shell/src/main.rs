@@ -1,6 +1,7 @@
 mod activity;
 mod builtin;
 mod clock;
+mod qr;
 mod dock;
 mod grid;
 mod ipc;
@@ -15,7 +16,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use slint::{ModelRc, SharedString, VecModel};
 use superbird_protocol::{
-    DaemonEvent, HardwareButton, InputEvent, NetworkLink, PressKind, ShellCommand, WidgetColor,
+    DaemonEvent, HardwareButton, InputEvent, NetworkLink, OnboardingStep, PressKind, ShellCommand, WidgetColor,
     WidgetTextStyle,
 };
 use tokio::sync::mpsc::UnboundedSender;
@@ -123,6 +124,56 @@ fn artwork_image(path: Option<&str>) -> Option<slint::Image> {
         *cache.borrow_mut() = Some((path.to_string(), img.clone()));
         img
     })
+}
+
+thread_local! {
+    /// Last QR code rendered for the onboarding screen: (url, image).
+    static SETUP_QR: RefCell<Option<(String, slint::Image)>> = const { RefCell::new(None) };
+}
+
+/// "123456" -> "123 456" for easier comparison with the phone.
+fn format_passkey(p: u32) -> String {
+    let s = format!("{p:06}");
+    format!("{} {}", &s[..3], &s[3..])
+}
+
+fn sync_onboarding(ui: &SuperbirdShell, st: &HomescreenState) {
+    let Some(o) = &st.onboarding else {
+        ui.set_onboarding_visible(false);
+        return;
+    };
+    let step = match o.step {
+        OnboardingStep::PairPhone => 0,
+        OnboardingStep::ConnectInternet => 1,
+        OnboardingStep::FinishOnPhone => 2,
+        OnboardingStep::Done => {
+            ui.set_onboarding_visible(false);
+            return;
+        }
+    };
+    ui.set_onboarding_visible(true);
+    ui.set_onboarding_step(step);
+    ui.set_onboarding_device(SharedString::from(o.device_name.as_str()));
+    ui.set_onboarding_phone(SharedString::from(o.phone_name.as_deref().unwrap_or("your phone")));
+    ui.set_onboarding_passkey(SharedString::from(o.passkey.map(format_passkey).unwrap_or_default()));
+    ui.set_onboarding_code(SharedString::from(o.setup_code.as_str()));
+    let url = o.setup_url.clone().unwrap_or_default();
+    ui.set_onboarding_url(SharedString::from(url.as_str()));
+    if !url.is_empty() {
+        let img = SETUP_QR.with(|cache| {
+            if let Some((cached, img)) = &*cache.borrow() {
+                if *cached == url {
+                    return Some(img.clone());
+                }
+            }
+            let img = qr::image(&url, 6)?;
+            *cache.borrow_mut() = Some((url.clone(), img.clone()));
+            Some(img)
+        });
+        if let Some(img) = img {
+            ui.set_onboarding_qr(img);
+        }
+    }
 }
 
 /// Top bar network indicator: (icon id, label, link is up).
@@ -264,6 +315,7 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
     ui.set_network_label(SharedString::from(net_label));
     ui.set_network_up(net_up);
     ui.set_bluetooth_on(st.bluetooth_connected);
+    sync_onboarding(ui, st);
 
     ui.set_edit_mode(st.edit_mode);
     ui.set_picker_open(st.picker_open);
@@ -444,6 +496,15 @@ fn main() -> Result<()> {
                                     st.weather_note = note;
                                     changed = true;
                                 }
+                                DaemonEvent::OnboardingUpdated(o) => {
+                                    let finished = o.step == OnboardingStep::Done
+                                        && st.onboarding.as_ref().is_some_and(|prev| prev.step != OnboardingStep::Done);
+                                    st.onboarding = Some(o);
+                                    if finished {
+                                        ui.set_toast_text(SharedString::from("Setup complete. Welcome to ThingOS"));
+                                    }
+                                    changed = true;
+                                }
                                 DaemonEvent::AgendaUpdated { next } => {
                                     st.next_event = next;
                                     changed = true;
@@ -466,6 +527,21 @@ fn main() -> Result<()> {
                                 }
                                 DaemonEvent::Input(input) => {
                                     drop(st);
+                                    // During first-boot setup the dial click / Back answer a
+                                    // pairing request; everything else waits until setup ends.
+                                    if ui.get_onboarding_visible() {
+                                        let pairing = !ui.get_onboarding_passkey().is_empty();
+                                        match input {
+                                            InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } if pairing => {
+                                                let _ = ipc_tx.send(ShellCommand::ConfirmPairing { accept: true });
+                                            }
+                                            InputEvent::Button { button: HardwareButton::Back, kind: PressKind::Short } if pairing => {
+                                                let _ = ipc_tx.send(ShellCommand::ConfirmPairing { accept: false });
+                                            }
+                                            _ => {}
+                                        }
+                                        continue;
+                                    }
                                     match input {
                                         InputEvent::DialRotate { delta } => ui.invoke_dial_spin(delta),
                                         InputEvent::Button {
@@ -862,6 +938,7 @@ fn main() -> Result<()> {
 
                 // Ambient StandBy Night Clock idle trigger
                 if standby_after_ticks > 0
+                    && !ui.get_onboarding_visible()
                     && !ui.get_standby_open()
                     && !ui.get_cc_open()
                     && !state.borrow().edit_mode
@@ -1316,6 +1393,20 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        });
+    }
+
+    // First-boot setup: pairing answer and skip
+    {
+        let ipc_tx = ipc_tx.clone();
+        ui.on_onboarding_answer(move |accept| {
+            let _ = ipc_tx.send(ShellCommand::ConfirmPairing { accept });
+        });
+    }
+    {
+        let ipc_tx = ipc_tx.clone();
+        ui.on_onboarding_skip(move || {
+            let _ = ipc_tx.send(ShellCommand::SkipOnboarding);
         });
     }
 

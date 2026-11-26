@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Timelike};
+use chrono::Timelike;
 use serde_json::{json, Value};
 use superbird_protocol::{AgendaItem, DaemonEvent, WeatherState};
 use tokio::sync::Mutex;
@@ -90,6 +90,20 @@ pub fn weather_config(apps_dir: &Path) -> Option<WeatherConfig> {
     let env_unit = std::env::var("SUPERBIRD_WEATHER_UNITS").ok();
     let unit = normalize_unit(cfg.get("units").and_then(Value::as_str).or(env_unit.as_deref()));
     Some(WeatherConfig { city, unit })
+}
+
+/// Sets the Weather app's `city` and `units` (keeping any other config keys).
+pub fn write_weather_config(apps_dir: &Path, city: &str, unit: &str) -> std::io::Result<()> {
+    let path = app_store(apps_dir, WEATHER_APP_ID, "config.json");
+    let mut cfg = read_json(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    cfg.insert("city".into(), json!(city));
+    cfg.insert("units".into(), json!(normalize_unit(Some(unit))));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(cfg))?)
 }
 
 /// Today's agenda as saved by the Calendar app (empty when nothing was saved).
@@ -291,8 +305,38 @@ pub fn widget_live_state(app_id: Uuid, today: &Today) -> Option<serde_json::Map<
     Some(m)
 }
 
+/// Current local time that follows time-zone changes without a restart.
+///
+/// chrono's `Local` only reloads the zone when the `/etc/localtime` symlink's own mtime
+/// changes. On the device that symlink is fixed and systemd-timedated re-points
+/// `/var/lib/timezone/localtime` behind it, so `Local` would stay on the old zone. glibc's
+/// `tzset()` (with `TZ` unset) re-reads `/etc/localtime` when the file it resolves to changes,
+/// so the offset comes from `tzset` + `localtime_r` instead. No environment is modified.
+pub fn local_now() -> chrono::NaiveDateTime {
+    // POSIX; present in glibc and macOS libc, but not exported by the `libc` crate everywhere.
+    extern "C" {
+        fn tzset();
+    }
+    let now = chrono::Utc::now();
+    let secs = now.timestamp() as libc::time_t;
+    // SAFETY: `tzset` and `localtime_r` only read process state; `tm` is a plain C struct
+    // that `localtime_r` fills in, and we check its return value before using it.
+    let offset_secs = unsafe {
+        tzset();
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&secs, &mut tm).is_null() {
+            0
+        } else {
+            tm.tm_gmtoff as i32
+        }
+    };
+    let offset = chrono::FixedOffset::east_opt(offset_secs)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero offset is valid"));
+    now.with_timezone(&offset).naive_local()
+}
+
 fn clock_strings() -> (String, String, u32) {
-    let now = Local::now();
+    let now = local_now();
     let h = match now.hour() % 12 {
         0 => 12,
         h => h,
@@ -391,6 +435,41 @@ mod tests {
 
     fn item(time: &str, title: &str) -> AgendaItem {
         AgendaItem { time: time.into(), title: title.into(), location: String::new() }
+    }
+
+    #[test]
+    fn local_now_matches_the_system_zone() {
+        let drift = (local_now() - chrono::Local::now().naive_local()).num_seconds().abs();
+        assert!(drift <= 2, "offset disagrees with the system zone by {drift}s");
+    }
+
+    /// Reproduces the device's layout (/etc/localtime -> /var/lib/timezone/localtime ->
+    /// zoneinfo) and switches zones the way systemd-timedated does (atomic rename of a new
+    /// symlink). Rewrites /etc/localtime, so it only runs on request, as root, in a throwaway
+    /// Linux container:
+    /// `cargo test -p superbird-daemon -- --ignored time_zone_change_is_seen_without_restart`
+    #[test]
+    #[ignore]
+    fn time_zone_change_is_seen_without_restart() {
+        use std::os::unix::fs::symlink;
+        let state = std::path::Path::new("/var/lib/timezone");
+        std::fs::create_dir_all(state).unwrap();
+        let point = |zone: &str| {
+            let tmp = state.join(".localtime.tmp");
+            let _ = std::fs::remove_file(&tmp);
+            symlink(format!("/usr/share/zoneinfo/{zone}"), &tmp).unwrap();
+            std::fs::rename(&tmp, state.join("localtime")).unwrap();
+        };
+        point("UTC");
+        let _ = std::fs::remove_file("/etc/localtime");
+        symlink("../var/lib/timezone/localtime", "/etc/localtime").unwrap();
+
+        // Offset from UTC in whole minutes, rounded: the two clock reads are microseconds apart.
+        let skew = || ((local_now() - chrono::Utc::now().naive_utc()).num_seconds() as f64 / 60.0).round() as i64;
+        assert_eq!(skew(), 0, "starts in UTC");
+
+        point("Asia/Kolkata"); // UTC+5:30 all year, no DST ambiguity
+        assert_eq!(skew(), 330, "follows the new zone without a restart");
     }
 
     #[test]

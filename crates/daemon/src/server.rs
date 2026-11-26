@@ -75,6 +75,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
         .route("/api/shell/ws", get(shell_ws))
         .route("/api/dev/input", post(dev_input))
+        .route("/setup", get(setup_page))
+        .route("/api/setup", post(setup_submit))
         .route("/cast", get(cast_remote_page))
         .route(
             "/api/cast/upload",
@@ -400,6 +402,67 @@ struct DiscoverableBody {
 
 fn default_discoverable_secs() -> u32 {
     120
+}
+
+// ---------------------------------------------------------------------------------------------
+// First-boot phone setup (opened from the QR code on the device)
+
+const SETUP_PAGE: &str = include_str!("setup_page.html");
+
+async fn setup_page() -> Html<&'static str> {
+    Html(SETUP_PAGE)
+}
+
+#[derive(Debug, Deserialize)]
+struct SetupBody {
+    code: String,
+    #[serde(default)]
+    timezone: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    units: String,
+}
+
+/// Applies the setup page's choices, authorized by the one-time code on the device screen.
+async fn setup_submit(
+    State(state): State<AppState>,
+    Json(body): Json<SetupBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::onboarding::CodeError;
+    match state.onboarding.check_code(&body.code).await {
+        Ok(()) => {}
+        Err(CodeError::Wrong) => {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "That code doesn't match the one on the device screen."))
+        }
+        Err(CodeError::LockedOut) => {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many wrong codes. Restart the device to get a new one.",
+            ))
+        }
+        Err(CodeError::AlreadyDone) => {
+            return Err(ApiError::new(StatusCode::CONFLICT, "This device is already set up."))
+        }
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    let tz = body.timezone.trim();
+    if !tz.is_empty() {
+        match crate::onboarding::apply_timezone(tz).await {
+            Ok(_) => {}
+            Err(err) => notes.push(format!("The time zone couldn't be set ({err}).")),
+        }
+    }
+    let city = body.city.trim();
+    if !city.is_empty() {
+        if let Err(err) = crate::today::write_weather_config(&state.config.apps_dir, city, &body.units) {
+            notes.push(format!("The weather city couldn't be saved ({err})."));
+        }
+    }
+    let network = state.inner.lock().await.network;
+    state.onboarding.complete(network).await;
+    Ok(Json(json!({ "ok": true, "notes": notes })))
 }
 
 /// Dev/test only: injects a hardware `InputEvent` (button press or dial tick) exactly as
@@ -1073,6 +1136,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn setup_page_applies_choices_with_the_screen_code() {
+        let (state, dir) = test_state(None);
+        let app = router(state.clone());
+        let code = state.onboarding.state(superbird_protocol::NetworkLink::Usb).await.setup_code;
+        assert_eq!(code.len(), 6);
+
+        let page = app.clone().oneshot(Request::get("/setup").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+
+        let post = |body: serde_json::Value| {
+            Request::post("/api/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let wrong = app.clone().oneshot(post(json!({"code": "ZZZZZZ", "city": "X"}))).await.unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        assert!(crate::today::weather_config(&dir).is_none(), "nothing applied on a wrong code");
+
+        let ok = app
+            .clone()
+            .oneshot(post(json!({"code": code.to_lowercase(), "timezone": "America/Chicago", "city": "Manvel, TX", "units": "C"})))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(body_json(ok).await["ok"], json!(true));
+        let cfg = crate::today::weather_config(&dir).unwrap();
+        assert_eq!((cfg.city.as_str(), cfg.unit.as_str()), ("Manvel, TX", "C"));
+        assert!(state.onboarding.is_done().await);
+
+        let again = app.oneshot(post(json!({"code": code}))).await.unwrap();
+        assert_eq!(again.status(), StatusCode::CONFLICT);
         let _ = std::fs::remove_dir_all(dir);
     }
 
