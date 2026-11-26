@@ -139,14 +139,14 @@ Icons are bundled SVGs rendered natively and tinted with the node's color. Suppo
 (`IconName` in `packages/widget-sdk/index.ts`):
 
 `bluetooth` `bulb` `calendar` `cast` `check` `clock` `close` `cloud` `cloud-sun` `dot` `fan`
-`globe` `grid` `heart` `home` `lock` `minus` `move` `music` `next` `pause` `play` `plus` `power`
+`globe` `grid` `heart` `home` `lock` `mic` `minus` `move` `music` `next` `pause` `play` `plus` `power`
 `prev` `rain` `resize` `settings` `snow` `star` `sun` `thermometer` `unlock` `usb` `volume`
 `volume-off` `wifi`
 
 Common aliases also work (`light`/`lamp` → `bulb`, `weather` → `cloud-sun`, `previous` → `prev`,
 `gear` → `settings`, `mute` → `volume-off`, …). An unknown name renders its first letter.
 
-Users can add, move, resize, and remove your widget directly on the homescreen by entering **Edit Mode** (long-press the **Rotary Dial**, long-press **Top Button 4**, or tap **Edit** in the top bar).
+Users can add, move, resize, and remove your widget directly on the homescreen by entering **Edit Mode** (long-press **Top Button 4**, or tap **Edit** in the top bar; long-pressing the dial starts the voice assistant).
 
 ---
 

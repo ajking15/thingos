@@ -10,6 +10,7 @@ mod ota;
 mod server;
 mod state;
 mod today;
+mod voice;
 
 use anyhow::{Context, Result};
 use superbird_protocol::WidgetSize;

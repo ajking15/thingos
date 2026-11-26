@@ -180,7 +180,13 @@ Tasks: add a `just perf` script that collects these over SSH; run a soak test (2
 - **Backlight / auto-dim / sleep**: implemented in `display.rs`; verify sysfs path and curve on device.
 - **Ambient light sensor (TMD2772)**: auto-brightness via IIO, feeding `display.rs`.
 - **Accelerometer**: wake on pickup; optional orientation hints.
-- **Microphones (4× PDM)**: push-to-talk on long-press of a button; out of scope for v1 unless the tech doc requires voice. There is no speaker, so voice replies must be on screen.
+- **Microphones (4× PDM)**: **implemented** (`claude/voice-assistant`): long-press the dial (or
+  the top-bar mic) passes the mic to the phone's Siri / Google Assistant over Bluetooth
+  hands-free voice recognition, implemented in superbirdd (no PipeWire/oFono; nothing resident
+  when idle). Hands-free connects only for the session so calls never route to the device.
+  To verify on hardware: the mic PCM name and gain, Broadcom SCO-over-HCI routing, and
+  iPhone/Android behaviour. Spoken replies are inaudible (no speaker); a narrowband (CVSD) link
+  is used for now, wideband (mSBC) is a possible upgrade.
 - **MFi chip**: iAP2 accessory auth for richer iPhone integration than AVRCP.
 - **USB gadget**: already used for dev (NCM); reuse for onboarding (3.1) and app sideloading.
 

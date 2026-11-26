@@ -34,6 +34,16 @@ assets, OTA status, the setup page (one-time code), the Spotify OAuth browser fl
 `SUPERBIRD_AUTH=off` disables auth (host dev only). Production images have no empty root password, no root
 SSH and no serial autologin; use the dev image for shell access.
 
+**Voice assistant (push-to-talk).** Long-press the dial (or tap the mic in the top bar) to talk to the
+paired phone's assistant (Siri / Google Assistant) through the Car Thing's microphones; Back or a dial
+click stops. It works like a car kit: superbirdd briefly becomes a Bluetooth hands-free device, sends
+`AT+BVRA=1`, and streams the mic over the SCO voice link. The hands-free profile exists only during a
+session, so the phone never routes phone calls to the Car Thing. The assistant's spoken replies are not
+audible (the device has no speaker); commands still run and replies show on the phone. RAM: nothing
+resident when idle (no PipeWire/oFono); a session costs one short-lived `arecord` and a few KB, capped at
+30 s. Mic settings: `SUPERBIRD_MIC_DEVICE` (default `plughw:0,0`), `SUPERBIRD_MIC_CHANNELS` (4),
+`SUPERBIRD_MIC_GAIN` (2.0). In host dev a session is simulated (press `V`).
+
 **Live home-screen data.** The clock uses the system time zone (`SUPERBIRD_CLOCK_24H=1` for 24-hour).
 Weather comes from [Open-Meteo](https://open-meteo.com) (no API key) for the city set in the Weather app's
 config (set during first-boot setup, or `PUT /api/apps/<weather-id>/config {"city":"Manvel, TX","units":"F"}`
@@ -63,7 +73,7 @@ See [docs/BUILDING_APPS.md](docs/BUILDING_APPS.md) for the full App & Widget Dev
 - **Spotify Web API (OAuth 2.0 PKCE)**: set `SPOTIFY_CLIENT_ID` (and optionally `SPOTIFY_REDIRECT_URI`, default `http://localhost:8891/api/spotify/callback`), then open `http://localhost:8891/api/spotify/login` in a browser to authorize. Inspect status at `GET /api/media/status` and manage Connect devices via `GET /api/spotify/devices` and `POST /api/spotify/transfer`.
 
 ## Linux Hardware Drivers & Memory Watchdog
-- **Raw `evdev` Input FSM** (`crates/daemon/src/input/evdev.rs`): Reads `/dev/input/event*` (override with `SUPERBIRD_EVDEV_DEVICES`) for Top Buttons 1–5, Rotary Dial ticks + click, and Back; detects short/long/double presses (long-press Dial or Top 4 for Edit Mode, long-press Top 5 for Sleep) and the 5-press Back/Top 5 **Emergency Home** escape chord.
+- **Raw `evdev` Input FSM** (`crates/daemon/src/input/evdev.rs`): Reads `/dev/input/event*` (override with `SUPERBIRD_EVDEV_DEVICES`) for Top Buttons 1–5, Rotary Dial ticks + click, and Back; detects short/long/double presses (long-press Dial for the voice assistant, long-press Top 4 for Edit Mode, long-press Top 5 for Sleep) and the 5-press Back/Top 5 **Emergency Home** escape chord.
 - **Display & Backlight** (`crates/daemon/src/hardware/display.rs`): Smoothly ramps `/sys/class/backlight/*` brightness (`bl_power` for sleep), with auto-dim (`SUPERBIRD_DIM_SECS`, default `60`) and auto-sleep (`SUPERBIRD_SLEEP_SECS`, default `180`).
 - **PSI Memory Watchdog** (`crates/daemon/src/lifecycle/psi.rs`): Polls `/proc/pressure/memory` and `/proc/meminfo` at 1 Hz; evicts a frozen `app-runtime.slice` when available RAM drops below `110 MB` (`SUPERBIRD_MEM_EVICT_MB`) or PSI stalls spike, keeping `superbirdd` and `superbird-shell` safe from the OOM killer. Inspect live telemetry at `GET /api/health`.
 

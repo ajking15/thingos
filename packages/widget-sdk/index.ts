@@ -8,7 +8,7 @@ export type WidgetColor = "primary" | "muted" | "accent" | "amber" | "emerald" |
  */
 export type IconName =
   | "bluetooth" | "bulb" | "calendar" | "cast" | "check" | "clock" | "close" | "cloud"
-  | "cloud-sun" | "dot" | "fan" | "globe" | "grid" | "heart" | "home" | "lock" | "minus" | "move"
+  | "cloud-sun" | "dot" | "fan" | "globe" | "grid" | "heart" | "home" | "lock" | "mic" | "minus" | "move"
   | "music" | "next" | "pause" | "play" | "plus" | "power" | "prev" | "rain" | "resize"
   | "settings" | "snow" | "star" | "sun" | "thermometer" | "unlock" | "usb" | "volume"
   | "volume-off" | "wifi";

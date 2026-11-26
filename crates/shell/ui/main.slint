@@ -146,6 +146,7 @@ component SbIcon inherits Image {
         : name == "heart" ? @image-url("icons/heart.svg")
         : name == "home" ? @image-url("icons/home.svg")
         : name == "lock" ? @image-url("icons/lock.svg")
+        : name == "mic" ? @image-url("icons/mic.svg")
         : name == "minus" ? @image-url("icons/minus.svg")
         : name == "move" ? @image-url("icons/move.svg")
         : name == "music" ? @image-url("icons/music.svg")
@@ -547,6 +548,11 @@ export component SuperbirdShell inherits Window {
     // "Set up a phone again?" confirmation (requested by the Settings app)
     in-out property <bool> setup_confirm_visible: false;
     callback setup_confirm_answer(bool);
+    // Voice assistant (phase: 0 idle, 1 connecting, 2 listening, 3 error)
+    in-out property <int> voice_phase: 0;
+    in-out property <float> voice_level: 0;
+    in-out property <string> voice_message: "";
+    callback voice_toggle();
 
     // Wallpaper (two layers crossfade) + legibility scrim
     Image {
@@ -626,6 +632,7 @@ export component SuperbirdShell inherits Window {
             if (event.text == "5") { root.toggle_cc(); return accept; }
             if (event.text == "s" || event.text == "S") { root.toggle_standby(); return accept; }
             if (event.text == "w" || event.text == "W") { root.next_wallpaper(); return accept; }
+            if (event.text == "v" || event.text == "V") { root.voice_toggle(); return accept; }
             if (event.text == "d" || event.text == "D") {
                 if (root.library_open) { root.close_library(); } else { root.open_library(); }
                 return accept;
@@ -726,6 +733,39 @@ export component SuperbirdShell inherits Window {
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.open_picker(); }
+            }
+        }
+
+        // Voice assistant (push-to-talk; also long-press the dial)
+        if !root.edit_mode: Rectangle {
+            x: 436px;
+            y: 1px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: root.voice_phase == 1 || root.voice_phase == 2 ? #38bdf8 : transparent;
+            border-width: 1px;
+            border-color: root.voice_phase == 1 || root.voice_phase == 2 ? #38bdf8 : #ffffff33;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: 14px;
+                tint: #161b2673;
+                visible: !(root.voice_phase == 1 || root.voice_phase == 2);
+            }
+            SbIcon {
+                x: 7px;
+                y: 7px;
+                width: 16px;
+                height: 16px;
+                name: "mic";
+                tint: root.voice_phase == 1 || root.voice_phase == 2 ? #08121e : #ffffff;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.voice_toggle(); }
             }
         }
 
@@ -2017,6 +2057,70 @@ export component SuperbirdShell inherits Window {
                     wrap: word-wrap;
                 }
             }
+        }
+    }
+
+    // Voice assistant pill: state, live mic level, how to stop
+    if root.voice_phase != 0: Rectangle {
+        x: (800px - self.width) / 2;
+        y: 54px;
+        width: 420px;
+        height: 60px;
+        border-radius: 30px;
+        background: #0f172af5;
+        border-width: 1.5px;
+        border-color: root.voice_phase == 3 ? #fb7185 : #38bdf8;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000080;
+
+        Rectangle {
+            x: 12px;
+            y: 12px;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: root.voice_phase == 3 ? #fb718533 : #38bdf833;
+            SbIcon {
+                x: 9px;
+                y: 9px;
+                width: 18px;
+                height: 18px;
+                name: "mic";
+                tint: root.voice_phase == 3 ? #fb7185 : #7dd3fc;
+            }
+        }
+        Text {
+            x: 58px;
+            y: 10px;
+            width: 270px;
+            text: root.voice_phase == 1 ? "Connecting to your phone…"
+                : root.voice_phase == 2 ? "Listening — speak to your assistant"
+                : root.voice_message;
+            color: #ffffff;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            x: 58px;
+            y: 31px;
+            width: 270px;
+            text: root.voice_phase == 3 ? "Voice commands" : "Press Back or click the dial to stop";
+            color: #ffffff8c;
+            font-size: 11px;
+            overflow: elide;
+        }
+        // Level meter: five bars that follow the mic level while listening
+        for bar[i] in 5: Rectangle {
+            property <float> threshold: (i + 1) / 6;
+            property <length> full: 8px + i * 4px;
+            x: 340px + i * 13px;
+            y: 30px - self.height / 2;
+            width: 7px;
+            height: root.voice_phase == 2 && root.voice_level >= threshold ? full : 6px;
+            border-radius: 3.5px;
+            background: root.voice_phase == 2 && root.voice_level >= threshold ? #38bdf8 : #ffffff33;
+            animate height { duration: 90ms; easing: ease-out; }
         }
     }
 

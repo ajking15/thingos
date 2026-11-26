@@ -16,7 +16,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use slint::{ModelRc, SharedString, VecModel};
 use superbird_protocol::{
-    DaemonEvent, HardwareButton, InputEvent, NetworkLink, OnboardingStep, PressKind, ShellCommand, WidgetColor,
+    DaemonEvent, HardwareButton, InputEvent, NetworkLink, OnboardingStep, PressKind, ShellCommand, VoicePhase, WidgetColor,
     WidgetTextStyle,
 };
 use tokio::sync::mpsc::UnboundedSender;
@@ -316,6 +316,14 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
     ui.set_network_up(net_up);
     ui.set_bluetooth_on(st.bluetooth_connected);
     sync_onboarding(ui, st);
+    ui.set_voice_phase(match st.voice.phase {
+        VoicePhase::Idle => 0,
+        VoicePhase::Connecting => 1,
+        VoicePhase::Listening => 2,
+        VoicePhase::Error => 3,
+    });
+    ui.set_voice_level(st.voice.level);
+    ui.set_voice_message(SharedString::from(st.voice.message.as_deref().unwrap_or("")));
 
     ui.set_edit_mode(st.edit_mode);
     ui.set_picker_open(st.picker_open);
@@ -514,6 +522,10 @@ fn main() -> Result<()> {
                                     }
                                     changed = true;
                                 }
+                                DaemonEvent::VoiceUpdated(v) => {
+                                    st.voice = v;
+                                    changed = true;
+                                }
                                 DaemonEvent::SetupRestartRequested => {
                                     ui.set_cc_open(false);
                                     ui.set_library_open(false);
@@ -542,6 +554,20 @@ fn main() -> Result<()> {
                                 }
                                 DaemonEvent::Input(input) => {
                                     drop(st);
+                                    // A voice session takes the dial click / Back as "stop".
+                                    let voice_busy = matches!(
+                                        state.borrow().voice.phase,
+                                        VoicePhase::Connecting | VoicePhase::Listening
+                                    );
+                                    if voice_busy {
+                                        if matches!(
+                                            input,
+                                            InputEvent::Button { button: HardwareButton::DialClick | HardwareButton::Back, .. }
+                                        ) {
+                                            let _ = ipc_tx.send(ShellCommand::VoiceStop);
+                                            continue;
+                                        }
+                                    }
                                     // The "set up again?" dialog takes the dial click / Back.
                                     if ui.get_setup_confirm_visible() {
                                         match input {
@@ -640,8 +666,13 @@ fn main() -> Result<()> {
                                             button: HardwareButton::Top5,
                                             kind: PressKind::Short,
                                         } => ui.invoke_toggle_cc(),
+                                        // Long-press the dial: talk to the phone's assistant.
                                         InputEvent::Button {
-                                            button: HardwareButton::Top4 | HardwareButton::DialClick,
+                                            button: HardwareButton::DialClick,
+                                            kind: PressKind::Long,
+                                        } => ui.invoke_voice_toggle(),
+                                        InputEvent::Button {
+                                            button: HardwareButton::Top4,
                                             kind: PressKind::Long,
                                         } => ui.invoke_toggle_edit_mode(),
                                         InputEvent::EmergencyHome => {
@@ -968,6 +999,7 @@ fn main() -> Result<()> {
                 if standby_after_ticks > 0
                     && !ui.get_onboarding_visible()
                 && !ui.get_setup_confirm_visible()
+                && ui.get_voice_phase() == 0
                     && !ui.get_standby_open()
                     && !ui.get_cc_open()
                     && !state.borrow().edit_mode
@@ -1422,6 +1454,16 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        });
+    }
+
+    // Voice assistant: push-to-talk toggle (mic button, dial long-press, V in host dev).
+    {
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        ui.on_voice_toggle(move || {
+            let busy = matches!(state.borrow().voice.phase, VoicePhase::Connecting | VoicePhase::Listening);
+            let _ = ipc_tx.send(if busy { ShellCommand::VoiceStop } else { ShellCommand::VoiceStart });
         });
     }
 

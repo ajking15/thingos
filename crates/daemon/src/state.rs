@@ -125,6 +125,8 @@ pub struct AppState {
     pub cast: Arc<CastManager>,
     /// First-boot phone setup (see `onboarding.rs`).
     pub onboarding: Arc<crate::onboarding::Onboarding>,
+    /// Push-to-talk voice assistant over Bluetooth hands-free (see `voice/mod.rs`).
+    pub voice: Arc<crate::voice::Voice>,
 }
 
 impl AppState {
@@ -185,6 +187,7 @@ impl AppState {
             .and_then(|p| p.parse().ok())
             .unwrap_or(8891);
         let onboarding = Arc::new(crate::onboarding::Onboarding::new(&state_dir, port, events.clone()));
+        let voice = crate::voice::Voice::new(events.clone());
         Self {
             inner,
             events,
@@ -196,6 +199,7 @@ impl AppState {
             ota,
             cast,
             onboarding,
+            voice,
         }
     }
 
@@ -452,6 +456,7 @@ impl AppState {
             st.today.weather_event(),
             st.today.agenda_event(),
             DaemonEvent::OnboardingUpdated(self.onboarding.state(st.network).await),
+            DaemonEvent::VoiceUpdated(self.voice.state().await),
         ];
         let ids: Vec<String> = st.widgets.keys().cloned().collect();
         for id in ids {
@@ -647,6 +652,16 @@ impl AppState {
             ShellCommand::ConfirmPairing { accept } => {
                 drop(st);
                 self.onboarding.answer_pairing(accept).await;
+                return;
+            }
+            ShellCommand::VoiceStart => {
+                drop(st);
+                self.voice.start().await;
+                return;
+            }
+            ShellCommand::VoiceStop => {
+                drop(st);
+                self.voice.stop().await;
                 return;
             }
             ShellCommand::RestartOnboarding => {
