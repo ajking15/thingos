@@ -126,7 +126,11 @@ Goal: the device looks like the prototype render.
 - **Spotify login can't go through the phone as-is:** Spotify only accepts HTTPS or loopback
   redirect URIs, and the phone can't reach the device's loopback. Needs an HTTPS redirect
   relay (or AVRCP-only media) — decision needed.
-- **Re-run setup** from the Settings app (currently only by deleting `onboarding.json`).
+- ~~**Re-run setup** from the Settings app.~~ Done (`claude/setup-rerun`): Settings asks,
+  the shell shows a native confirmation, and only a confirmation on the device restarts setup.
+- **Web apps share one origin** (`127.0.0.1:8892`), so the daemon can't tell which app made a
+  request, and one app could read another's KV/config by guessing its id. Give each app its
+  own origin or a per-launch token before third-party apps ship.
 
 **Progress (host-verified with screenshots, not yet on device):** 2.1–2.9 are implemented
 (branches `claude/superbird-tvos-analysis-6e2853` and `claude/shell-visuals`). 2.10 (motion
