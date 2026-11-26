@@ -18,9 +18,27 @@ test:
     cargo test --workspace
     bun test packages/cli
 
-# Cross-compile daemon + shell for Spotify Car Thing (aarch64)
+# Build daemon + shell for the Car Thing (aarch64 Linux) into target/aarch64-unknown-linux-gnu/release.
+# Apple Silicon: builds natively in an arm64 Linux container (cross can't install its x86_64
+# toolchain there). Cargo cache and build dir live in Docker volumes, not in ./target.
 build-device:
-    cross build --release --target aarch64-unknown-linux-gnu -p superbird-daemon -p superbird-shell
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]; then
+        docker run --rm --platform linux/arm64 \
+            -v "{{justfile_directory()}}:/repo" -w /repo \
+            -v thingos-cargo-registry:/usr/local/cargo/registry \
+            -v thingos-device-target:/build -e CARGO_TARGET_DIR=/build \
+            rust:1-bookworm bash -euo pipefail -c '
+                apt-get update -qq
+                apt-get install -y -qq pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libfreetype-dev >/dev/null
+                cargo build --release --target aarch64-unknown-linux-gnu -p superbird-daemon -p superbird-shell
+                out=target/aarch64-unknown-linux-gnu/release
+                mkdir -p "$out"
+                cp /build/aarch64-unknown-linux-gnu/release/superbirdd /build/aarch64-unknown-linux-gnu/release/superbird-shell "$out/"'
+    else
+        cross build --release --target aarch64-unknown-linux-gnu -p superbird-daemon -p superbird-shell
+    fi
 
 # Fast-iterate: push updated binaries to the Car Thing bandaid partition
 push-bandaid: build-device
