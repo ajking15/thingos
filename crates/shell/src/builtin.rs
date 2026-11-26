@@ -2,7 +2,7 @@
 //! trees as installed QuickJS widgets so both go through one renderer and one Edit Mode.
 
 use serde::{Deserialize, Serialize};
-use superbird_protocol::{MediaState, WidgetColor, WidgetNode, WidgetSize, WidgetTextStyle};
+use superbird_protocol::{MediaState, WeatherState, WidgetColor, WidgetNode, WidgetSize, WidgetTextStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +17,10 @@ pub struct BuiltinContext<'a> {
     pub time: &'a str,
     pub date: &'a str,
     pub media: &'a MediaState,
+    /// Live weather from superbirdd; `None` until configured / fetched.
+    pub weather: Option<&'a WeatherState>,
+    /// Why there is no weather (shown on the card), e.g. "Set a city in the Weather app".
+    pub weather_note: Option<&'a str>,
 }
 
 impl BuiltinKind {
@@ -50,7 +54,7 @@ impl BuiltinKind {
     pub fn render(self, ctx: &BuiltinContext<'_>, size: WidgetSize) -> WidgetNode {
         match self {
             Self::Clock => clock(ctx, size),
-            Self::Weather => weather(size),
+            Self::Weather => weather(ctx, size),
             Self::NowPlaying => now_playing(ctx.media, size),
         }
     }
@@ -107,25 +111,42 @@ fn clock(ctx: &BuiltinContext<'_>, size: WidgetSize) -> WidgetNode {
     }
 }
 
-fn weather(size: WidgetSize) -> WidgetNode {
+fn weather(ctx: &BuiltinContext<'_>, size: WidgetSize) -> WidgetNode {
     use WidgetColor::*;
     use WidgetTextStyle::*;
-    let detail = if size == WidgetSize::Small2x1 {
-        "Partly Cloudy"
-    } else {
-        "Partly Cloudy · West Palm Beach"
+    let Some(w) = ctx.weather else {
+        // No fake numbers: say what is missing.
+        let note = ctx.weather_note.unwrap_or("Weather unavailable");
+        return row(
+            12,
+            true,
+            vec![
+                column(4, vec![text("—°", Display, Muted), text(note, Body, Muted)]),
+                WidgetNode::Icon {
+                    name: "cloud-sun".into(),
+                    color: Muted,
+                },
+            ],
+        );
     };
-    let mut info = vec![text("72°", Display, Primary), text(detail, Body, Muted)];
-    if size == WidgetSize::Wide4x1 {
-        info.push(text("H 78°  ·  L 66°", Caption, Amber));
-    }
+    let temp = text(format!("{}°", w.temp), Display, Primary);
+    let info = if size == WidgetSize::Small2x1 {
+        vec![temp, text(w.condition.clone(), Body, Muted)]
+    } else {
+        // Prototype layout: city caption, big temperature, condition with high/low.
+        vec![
+            text(w.city.to_uppercase(), Caption, Muted),
+            temp,
+            text(format!("{} · H:{}° L:{}°", w.condition, w.high, w.low), Body, Muted),
+        ]
+    };
     row(
         12,
         true,
         vec![
             column(4, info),
             WidgetNode::Icon {
-                name: "cloud-sun".into(),
+                name: w.icon.clone(),
                 color: Amber,
             },
         ],
@@ -248,6 +269,8 @@ mod tests {
             time: "10:42",
             date: "Sun, Nov 22",
             media: &m,
+            weather: None,
+            weather_note: None,
         };
         for kind in BuiltinKind::ALL {
             for size in kind.sizes() {
@@ -270,6 +293,8 @@ mod tests {
             time: "",
             date: "",
             media: &m,
+            weather: None,
+            weather_note: None,
         };
         for size in [WidgetSize::Medium3x1, WidgetSize::Wide4x1, WidgetSize::Banner6x1] {
             let (w, h) = crate::grid::content_px(size);
@@ -291,6 +316,8 @@ mod tests {
                 time: "",
                 date: "",
                 media: &media(),
+                weather: None,
+                weather_note: None,
             },
             WidgetSize::Large3x2,
         );

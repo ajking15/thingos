@@ -5114,6 +5114,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "hex",
  "http-body-util",
@@ -5148,6 +5149,7 @@ name = "superbird-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures-util",
  "serde",
  "serde_json",

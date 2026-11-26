@@ -24,6 +24,12 @@ just build-apps
 just push-app packages/apps/home-assistant
 ```
 
+**Live home-screen data.** The clock uses the system time zone (`SUPERBIRD_CLOCK_24H=1` for 24-hour).
+Weather comes from [Open-Meteo](https://open-meteo.com) (no API key) for the city set in the Weather app's
+config (`PUT /api/apps/<weather-id>/config {"city":"Manvel, TX","units":"F"}`, or `SUPERBIRD_WEATHER_CITY`);
+only the city name and its coordinates leave the device. The clock card's "Next:" line is the next item
+saved in the Calendar app's agenda for today.
+
 **Simulating hardware input in host dev.** Start the daemon with `SUPERBIRD_DEV_INPUT=1` to enable
 `POST /api/dev/input`, which forwards an `InputEvent` to the shell exactly like a real button press or
 dial tick (it is disabled otherwise and never enabled on device):

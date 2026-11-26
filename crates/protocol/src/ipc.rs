@@ -61,6 +61,32 @@ pub struct SystemStatus {
     pub app_frozen: bool,
 }
 
+/// Current conditions for the configured city (Weather app config), from Open-Meteo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeatherState {
+    pub city: String,
+    /// Rounded, in `unit`.
+    pub temp: i32,
+    pub high: i32,
+    pub low: i32,
+    /// "F" or "C".
+    pub unit: String,
+    /// Human-readable condition, e.g. "Partly Cloudy".
+    pub condition: String,
+    /// Bundled icon id for the condition (see the shell's icon set).
+    pub icon: String,
+}
+
+/// One entry of the Calendar app's agenda for today.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgendaItem {
+    /// As entered, e.g. "2:00 PM".
+    pub time: String,
+    pub title: String,
+    #[serde(default)]
+    pub location: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WidgetSnapshot {
     pub instance_id: String,
@@ -107,6 +133,15 @@ pub enum DaemonEvent {
     CastUpdated(CastState),
     CastCommand { action: String, value: Option<f64> },
     SystemStatus(SystemStatus),
+    /// Weather for the home screen. `weather` is `None` when no city is configured or the
+    /// last fetch failed; `note` then says why ("Set a city in the Weather app").
+    WeatherUpdated {
+        weather: Option<WeatherState>,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// Next agenda item today from the Calendar app (`None` when nothing is left today).
+    AgendaUpdated { next: Option<AgendaItem> },
     WidgetUpdated(WidgetSnapshot),
     AppsChanged { apps: Vec<AppManifest> },
     /// A `.ctapp` bundle was (re)installed via `POST /api/apps/install`.

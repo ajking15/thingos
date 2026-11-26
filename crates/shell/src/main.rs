@@ -1,5 +1,6 @@
 mod activity;
 mod builtin;
+mod clock;
 mod dock;
 mod grid;
 mod ipc;
@@ -159,7 +160,8 @@ fn to_ui_prim(p: Prim, art: &Option<slint::Image>) -> UiPrim {
 
 fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
     let time_str = ui.get_clock_text();
-    let date_str = "Sun, Nov 22 · Next: OS Sync 2:00 PM";
+    let date_line = clock::date_line(&clock::now_local(), st.next_event.as_ref());
+    let date_str = date_line.as_str();
     let art = artwork_image(st.media.artwork_file.as_deref());
 
     let ui_widgets: Vec<UiWidget> = st
@@ -359,6 +361,17 @@ fn main() -> Result<()> {
     ui.set_dev_keys(dev_keys_enabled(std::env::var("SUPERBIRD_DEV_KEYS").ok().as_deref()));
     let state = Rc::new(RefCell::new(HomescreenState::new(Some(state_path))));
 
+    // Start on the saved wallpaper choice, else SUPERBIRD_WALLPAPER (index), else the first.
+    {
+        let saved = state.borrow().wallpaper.clone();
+        let mut ctl = wallpapers.borrow_mut();
+        let first = saved
+            .and_then(|key| ctl.list.iter().position(|w| w.key() == key))
+            .or_else(|| std::env::var("SUPERBIRD_WALLPAPER").ok().and_then(|v| v.parse().ok()))
+            .unwrap_or(0);
+        ctl.show(&ui, first, false);
+    }
+
     // Initial render before IPC connects
     sync_ui(&ui, &state.borrow());
 
@@ -424,6 +437,15 @@ fn main() -> Result<()> {
                                     st.bluetooth_connected = sys.bluetooth_connected;
                                     st.active_app_id = sys.active_app_id;
                                     st.app_frozen = sys.app_frozen;
+                                    changed = true;
+                                }
+                                DaemonEvent::WeatherUpdated { weather, note } => {
+                                    st.weather = weather;
+                                    st.weather_note = note;
+                                    changed = true;
+                                }
+                                DaemonEvent::AgendaUpdated { next } => {
+                                    st.next_event = next;
                                     changed = true;
                                 }
                                 DaemonEvent::WidgetUpdated(snap) => {
@@ -736,10 +758,16 @@ fn main() -> Result<()> {
     {
         let ui_weak = ui.as_weak();
         let wallpapers = wallpapers.clone();
+        let state = state.clone();
         ui.on_next_wallpaper(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(name) = wallpapers.borrow_mut().next(&ui) {
+            let mut ctl = wallpapers.borrow_mut();
+            if let Some(name) = ctl.next(&ui) {
                 ui.set_toast_text(SharedString::from(format!("Wallpaper: {name}")));
+                // Remember manual choices (auto-rotation doesn't write, to spare the flash).
+                let mut st = state.borrow_mut();
+                st.wallpaper = ctl.list.get(ctl.index).map(|w| w.key());
+                st.save();
             }
         });
     }
@@ -768,6 +796,23 @@ fn main() -> Result<()> {
                 wallpapers.borrow_mut().next(&ui);
             },
         );
+    }
+
+    // Clock: local time, refreshed every second; widgets re-render when the minute changes.
+    let h24 = clock::use_24h();
+    ui.set_clock_text(SharedString::from(clock::time_text(&clock::now_local(), h24)));
+    let clock_timer = slint::Timer::default();
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        clock_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let text = clock::time_text(&clock::now_local(), h24);
+            if ui.get_clock_text() != text.as_str() {
+                ui.set_clock_text(SharedString::from(text));
+                sync_ui(&ui, &state.borrow());
+            }
+        });
     }
 
     let toast_timer = slint::Timer::default();
