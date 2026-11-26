@@ -2,15 +2,10 @@ SUMMARY = "ThingOS Production Image (Weston + Chromium + BlueZ + SWUpdate + flas
 
 require thingos-image-base.inc
 
-# NOTE: still developer-friendly (open root/SSH). Locking this down is tracked in
-# docs/IMPLEMENTATION_PLAN.md, Phase 6.1, together with the pairing/install-token flow.
-IMAGE_FEATURES += " \
-    ssh-server-openssh \
-    allow-empty-password \
-    allow-root-login \
-    empty-root-password \
-    post-install-logging \
-    serial-autologin-root \
-"
+# Production: no SSH server, no empty root password, no root login, no serial autologin.
+# (base.yml's global EXTRA_IMAGE_FEATURES, which enables all of those, is cleared in
+# image/kas/thingos.yml.) Use thingos-dev-image for shell access. Remote management goes
+# through superbirdd's admin token instead (docs: README "Security").
+IMAGE_FEATURES += "post-install-logging"
 
 IMAGE_FSTYPES = "wic squashfs"

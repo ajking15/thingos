@@ -26,3 +26,8 @@ target: thingos-prod-image
 local_conf_header:
   thingos: |
     SUPERBIRD_MONOREPO_DIR ?= "/repo"
+    # yocto-superbird's base.yml enables SSH with an empty root password and serial root
+    # autologin for every image. ThingOS production images must not ship that; the dev
+    # image opts back in through its own IMAGE_FEATURES. kas emits local_conf_header
+    # entries sorted by key, so this ("thingos") lands after base.yml's ("base").
+    EXTRA_IMAGE_FEATURES = ""
