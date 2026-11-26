@@ -378,6 +378,15 @@ fn dispatch_action(
     }
 }
 
+/// Whether desktop keyboard shortcuts simulate the hardware controls.
+/// On by default for host dev; the device unit sets `SUPERBIRD_DEV_KEYS=0`.
+fn dev_keys_enabled(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "false" | "no" | "off")
+    )
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt().init();
 
@@ -396,6 +405,12 @@ fn main() -> Result<()> {
         .ok()
         .or_else(|| state_path.parent().map(|d| d.join("wallpapers")));
     let wallpapers = Rc::new(RefCell::new(WallpaperCtl::new(wallpaper_dir)));
+    let first = std::env::var("SUPERBIRD_WALLPAPER")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    wallpapers.borrow_mut().show(&ui, first, false);
+    ui.set_dev_keys(dev_keys_enabled(std::env::var("SUPERBIRD_DEV_KEYS").ok().as_deref()));
     let state = Rc::new(RefCell::new(HomescreenState::new(Some(state_path))));
 
     // Start on the saved wallpaper choice, else SUPERBIRD_WALLPAPER (index), else the first.
@@ -1432,4 +1447,19 @@ fn main() -> Result<()> {
 
     ui.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dev_keys_enabled;
+
+    #[test]
+    fn dev_keys_default_on_and_can_be_disabled() {
+        assert!(dev_keys_enabled(None));
+        assert!(dev_keys_enabled(Some("1")));
+        assert!(dev_keys_enabled(Some("")));
+        for off in ["0", "false", "OFF", " no "] {
+            assert!(!dev_keys_enabled(Some(off)), "{off:?} should disable dev keys");
+        }
+    }
 }
