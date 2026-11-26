@@ -104,9 +104,9 @@ fn text_width(value: &str, style: WidgetTextStyle) -> f32 {
 
 /// Every icon bundled in `ui/icons/<id>.svg`. Must match the `SbIcon` component in
 /// `ui/main.slint` and `IconName` in `packages/widget-sdk/index.ts`.
-pub const ICON_IDS: [&str; 37] = [
+pub const ICON_IDS: [&str; 38] = [
     "bluetooth", "bulb", "calendar", "cast", "check", "clock", "close", "cloud", "cloud-sun",
-    "dot", "fan", "globe", "grid", "heart", "home", "lock", "minus", "move", "music", "next", "pause",
+    "dot", "fan", "globe", "grid", "heart", "home", "lock", "mic", "minus", "move", "music", "next", "pause",
     "play", "plus", "power", "prev", "rain", "resize", "settings", "snow", "star", "sun",
     "thermometer", "unlock", "usb", "volume", "volume-off", "wifi",
 ];
@@ -131,6 +131,7 @@ pub fn icon_id(name: &str) -> Option<&'static str> {
         "volume-mute" | "mute" | "volume-off" => "volume-off",
         "speaker" | "volume" => "volume",
         "date" | "calendar" => "calendar",
+        "microphone" | "voice" | "mic" => "mic",
         "internet" | "network" | "globe" => "globe",
         other => return ICON_IDS.iter().copied().find(|id| *id == other),
     };

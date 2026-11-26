@@ -102,7 +102,7 @@ async fn configure_adapter(conn: &zbus::Connection, name: &str, setup_pending: b
     Ok(())
 }
 
-async fn list_devices(conn: &zbus::Connection) -> zbus::Result<Vec<BtDevice>> {
+pub(crate) async fn list_devices(conn: &zbus::Connection) -> zbus::Result<Vec<BtDevice>> {
     let om = zbus::Proxy::new(conn, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager").await?;
     let objects: ManagedObjects = om.call("GetManagedObjects", &()).await?;
     let flag = |props: &HashMap<String, OwnedValue>, key: &str| {

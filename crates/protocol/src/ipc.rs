@@ -106,6 +106,30 @@ pub struct OnboardingState {
     pub setup_code: String,
 }
 
+/// Push-to-talk voice assistant: the device mic is passed to the phone's assistant
+/// (Siri / Google Assistant) over Bluetooth Hands-Free voice recognition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoicePhase {
+    Idle,
+    /// Connecting hands-free to the phone and asking it to start its assistant.
+    Connecting,
+    /// The phone's assistant is listening to the device mic.
+    Listening,
+    /// The last attempt failed; `message` says why.
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceState {
+    pub phase: VoicePhase,
+    /// Mic level 0.0..=1.0 while listening (for the on-screen meter).
+    #[serde(default)]
+    pub level: f32,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// One entry of the Calendar app's agenda for today.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgendaItem {
@@ -173,6 +197,8 @@ pub enum DaemonEvent {
     AgendaUpdated { next: Option<AgendaItem> },
     /// First-boot setup progress; `step == Done` once complete.
     OnboardingUpdated(OnboardingState),
+    /// Voice assistant session progress and mic level (~10 Hz while listening).
+    VoiceUpdated(VoiceState),
     /// An app (the Settings app) asked to run phone setup again. The shell must get a
     /// physical confirmation on the device before sending `RestartOnboarding`.
     SetupRestartRequested,
@@ -220,6 +246,9 @@ pub enum ShellCommand {
     SkipOnboarding,
     /// Run phone setup again, after the user confirmed on the device.
     RestartOnboarding,
+    /// Push-to-talk: start / stop passing the device mic to the phone's voice assistant.
+    VoiceStart,
+    VoiceStop,
 }
 
 fn default_true() -> bool {
