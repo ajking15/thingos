@@ -8,9 +8,13 @@ Type=simple
 Slice=thingos-shell.slice
 OOMScoreAdjust=-600
 Environment=XDG_RUNTIME_DIR=/run/superbird
-Environment=MESA_LOADER_DRIVER_OVERRIDE=panfrost
+# No MESA_LOADER_DRIVER_OVERRIDE here. Weston drives the meson display device (card0) and
+# Mesa's kmsro loader hands rendering to the Panfrost render node by itself. Forcing
+# "panfrost" on the display fd fails and Mesa falls back to software (llvmpipe) rendering.
 ExecStartPre=/bin/mkdir -p /run/superbird
 ExecStartPre=/bin/chmod 0700 /run/superbird
+# The DRM device can appear a moment after udev settles on this board (same wait as meta-superbird).
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 200); do [ -e /dev/dri/card0 ] && exit 0; sleep 0.05; done; exit 1'
 ExecStart=/usr/bin/weston --config=/etc/thingos/weston.ini --socket=wayland-0
 Restart=always
 RestartSec=1

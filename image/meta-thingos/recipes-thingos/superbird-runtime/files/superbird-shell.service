@@ -10,7 +10,6 @@ Slice=thingos-shell.slice
 OOMScoreAdjust=-500
 Environment=XDG_RUNTIME_DIR=/run/superbird
 Environment=WAYLAND_DISPLAY=wayland-0
-Environment=MESA_LOADER_DRIVER_OVERRIDE=panfrost
 Environment=SLINT_BACKEND=winit-femtovg
 Environment=SLINT_FULLSCREEN=1
 # Hardware input comes only from superbirdd over IPC (see 62-thingos-input.rules).
