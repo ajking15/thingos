@@ -24,9 +24,20 @@ just build-apps
 just push-app packages/apps/home-assistant
 ```
 
+**Security.** On the device superbirdd listens on every attached network (USB, the phone's hotspot), so
+installing apps or OTA images, driving the shell, Bluetooth, and reading app config/KV all require
+`Authorization: Bearer <admin token>`. The token is generated on first start in the state dir
+(`/var/lib/thingos/admin-token`, `./data/admin-token` in host dev, mode 0600); the shell reads it there, the
+CLI reads it for `localhost`, and the device owner is shown it once on the phone after first-boot setup
+(use it as `ctapp push --token …` or `SUPERBIRD_ADMIN_TOKEN`). Public without a token: health, app list and
+assets, OTA status, the setup page (one-time code), the Spotify OAuth browser flow, and LAN casting.
+`SUPERBIRD_AUTH=off` disables auth (host dev only). Production images have no empty root password, no root
+SSH and no serial autologin; use the dev image for shell access.
+
 **Live home-screen data.** The clock uses the system time zone (`SUPERBIRD_CLOCK_24H=1` for 24-hour).
 Weather comes from [Open-Meteo](https://open-meteo.com) (no API key) for the city set in the Weather app's
-config (`PUT /api/apps/<weather-id>/config {"city":"Manvel, TX","units":"F"}`, or `SUPERBIRD_WEATHER_CITY`);
+config (set during first-boot setup, or `PUT /api/apps/<weather-id>/config {"city":"Manvel, TX","units":"F"}`
+with the admin token, or `SUPERBIRD_WEATHER_CITY`);
 only the city name and its coordinates leave the device. The clock card's "Next:" line is the next item
 saved in the Calendar app's agenda for today.
 
@@ -41,8 +52,8 @@ starts at the QR step; open the URL locally, tap "Skip setup", or set `SUPERBIRD
 dial tick (it is disabled otherwise and never enabled on device):
 
 ```bash
-curl -X POST localhost:8891/api/dev/input -H 'content-type: application/json' -d '{"type":"button","button":"back","kind":"short"}'
-curl -X POST localhost:8891/api/dev/input -H 'content-type: application/json' -d '{"type":"dial_rotate","delta":1}'
+curl -X POST localhost:8891/api/dev/input -H "Authorization: Bearer $(cat data/admin-token)" -H 'content-type: application/json' -d '{"type":"button","button":"back","kind":"short"}'
+curl -X POST localhost:8891/api/dev/input -H "Authorization: Bearer $(cat data/admin-token)" -H 'content-type: application/json' -d '{"type":"dial_rotate","delta":1}'
 ```
 
 See [docs/BUILDING_APPS.md](docs/BUILDING_APPS.md) for the full App & Widget Developer Guide (`manifest.json`, `@superbird/sdk`, QuickJS `WidgetNode` schema, and hot-reload workflow).

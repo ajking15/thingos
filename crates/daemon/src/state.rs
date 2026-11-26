@@ -39,7 +39,8 @@ pub struct Config {
     /// Optional monorepo `packages/apps` dir scanned as a fallback for un-installed dev apps.
     pub dev_apps_dir: Option<PathBuf>,
     /// When set, `POST /api/apps/install` and `DELETE /api/apps/:id` require `Authorization: Bearer <token>`.
-    pub install_token: Option<String>,
+    /// Bearer token for privileged endpoints (`auth.rs`); `None` only with `SUPERBIRD_AUTH=off`.
+    pub admin_token: Option<String>,
     pub max_bundle_bytes: usize,
     /// Base URL used for launching web apps (`<base>/apps/<id>/<entry>`).
     pub app_base_url: String,
@@ -62,12 +63,14 @@ impl Config {
             Ok(v) => Some(PathBuf::from(v)),
             Err(_) => Some(PathBuf::from("./packages/apps")).filter(|p| p.is_dir()),
         };
+        let apps_dir = std::env::var("SUPERBIRD_APPS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("./data/apps"));
+        let admin_token = crate::auth::resolve(&apps_dir);
         Self {
-            apps_dir: std::env::var("SUPERBIRD_APPS_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("./data/apps")),
+            apps_dir,
             dev_apps_dir,
-            install_token: std::env::var("SUPERBIRD_INSTALL_TOKEN").ok().filter(|t| !t.is_empty()),
+            admin_token,
             max_bundle_bytes: std::env::var("SUPERBIRD_MAX_BUNDLE_MB")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
@@ -174,10 +177,7 @@ impl AppState {
         let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
         // State lives next to an `apps` dir (/var/lib/thingos on device, ./data in host dev);
         // any other apps dir (e.g. a test temp dir) keeps it inside, never in a shared parent.
-        let state_dir = match (config.apps_dir.file_name(), config.apps_dir.parent()) {
-            (Some(name), Some(parent)) if name == "apps" => parent.to_path_buf(),
-            _ => config.apps_dir.clone(),
-        };
+        let state_dir = crate::auth::state_dir(&config.apps_dir);
         let port = config
             .bind_addr
             .rsplit(':')

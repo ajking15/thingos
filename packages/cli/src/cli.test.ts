@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildCtapp } from "./build.ts";
 import { validateManifest } from "./manifest.ts";
-import { daemonBaseUrl } from "./push.ts";
+import { daemonBaseUrl, resolveToken } from "./push.ts";
 import { createZip, normalizeZipPath } from "./zip.ts";
 
 describe("zip", () => {
@@ -80,4 +80,24 @@ describe("daemonBaseUrl", () => {
     expect(daemonBaseUrl("127.0.0.1:9000")).toBe("http://127.0.0.1:9000");
     expect(daemonBaseUrl("http://10.0.0.2:8891/")).toBe("http://10.0.0.2:8891");
   });
+});
+
+test("admin token: flag, then env, then the local token file for localhost only", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctapp-token-"));
+  const file = join(dir, "admin-token");
+  writeFileSync(file, "filetoken\n");
+  const saved = { ...process.env };
+  try {
+    delete process.env.SUPERBIRD_ADMIN_TOKEN;
+    delete process.env.SUPERBIRD_INSTALL_TOKEN;
+    process.env.SUPERBIRD_ADMIN_TOKEN_FILE = file;
+    expect(resolveToken("flag", "http://127.0.0.1:8891")).toBe("flag");
+    expect(resolveToken(undefined, "http://127.0.0.1:8891")).toBe("filetoken");
+    expect(resolveToken(undefined, "http://superbird.local:8891")).toBeUndefined();
+    process.env.SUPERBIRD_ADMIN_TOKEN = "envtoken";
+    expect(resolveToken(undefined, "http://superbird.local:8891")).toBe("envtoken");
+  } finally {
+    process.env = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
