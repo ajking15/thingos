@@ -62,9 +62,33 @@ pub fn app_runtime_router(state: AppState) -> Router {
 
 pub fn router(state: AppState) -> Router {
     let body_limit = state.config.max_bundle_bytes;
-    Router::new()
+
+    // Reachable without the admin token. On the device this port is open to every attached
+    // network, so keep this list to read-only info, the setup page (own one-time code),
+    // the Spotify OAuth browser flow, app assets, and LAN casting (the point of ThingCast).
+    let public = Router::new()
         .route("/api/health", get(health))
         .route("/api/apps", get(list_apps))
+        .route("/setup", get(setup_page))
+        .route("/api/setup", post(setup_submit))
+        .route("/cast", get(cast_remote_page))
+        .route(
+            "/api/cast/upload",
+            post(cast_upload).layer(DefaultBodyLimit::max(MAX_CAST_UPLOAD_BYTES)),
+        )
+        .route("/api/cast/status", get(cast_status))
+        .route("/api/cast/play", post(cast_play))
+        .route("/api/cast/control", post(cast_control))
+        .route("/api/cast/media/{file}", get(cast_media_file))
+        .route("/api/ota/status", get(ota_status))
+        .route("/api/spotify/login", get(spotify_login))
+        .route("/api/spotify/callback", get(spotify_callback))
+        .route("/apps/{id}", get(app_root_redirect))
+        .route("/apps/{id}/", get(app_index))
+        .route("/apps/{id}/{*path}", get(app_file));
+
+    // Everything that changes the system, drives the UI, or reads app data/secrets.
+    let admin = Router::new()
         .route(
             "/api/apps/install",
             post(install_app).layer(DefaultBodyLimit::max(body_limit)),
@@ -75,35 +99,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
         .route("/api/shell/ws", get(shell_ws))
         .route("/api/dev/input", post(dev_input))
-        .route("/setup", get(setup_page))
-        .route("/api/setup", post(setup_submit))
-        .route("/cast", get(cast_remote_page))
-        .route(
-            "/api/cast/upload",
-            post(cast_upload).layer(DefaultBodyLimit::max(MAX_CAST_UPLOAD_BYTES)),
-        )
         .route("/api/media/status", get(media_status))
         .route("/api/bluetooth/discoverable", post(bluetooth_discoverable))
-        .route("/api/cast/status", get(cast_status))
-        .route("/api/cast/play", post(cast_play))
-        .route("/api/cast/control", post(cast_control))
-        .route("/api/cast/media/{file}", get(cast_media_file))
-        .route("/api/ota/status", get(ota_status))
         .route(
             "/api/ota/install",
             post(ota_install).layer(DefaultBodyLimit::max(MAX_SWU_BYTES)),
         )
         .route("/api/ota/confirm", post(ota_confirm))
         .route("/api/ota/reboot", post(ota_reboot))
-        .route("/api/spotify/login", get(spotify_login))
-        .route("/api/spotify/callback", get(spotify_callback))
         .route("/api/spotify/logout", post(spotify_logout))
         .route("/api/spotify/devices", get(spotify_devices))
         .route("/api/spotify/transfer", post(spotify_transfer))
-        .route("/apps/{id}", get(app_root_redirect))
-        .route("/apps/{id}/", get(app_index))
-        .route("/apps/{id}/{*path}", get(app_file))
-        .with_state(state)
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), admin_auth));
+
+    public.merge(admin).with_state(state)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -131,26 +140,29 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
+/// Bearer-token check for privileged endpoints (see `auth.rs`). Also applied to every route
+/// in the admin router by `admin_auth`; handlers that change the system call it too.
 fn check_token(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let Some(expected) = &state.config.install_token else {
+    let Some(expected) = &state.config.admin_token else {
         return Ok(());
     };
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    // Constant-time comparison.
-    let ok = provided.len() == expected.len()
-        && provided
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
-    if ok {
+    let header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if crate::auth::bearer_matches(expected, header) {
         Ok(())
     } else {
-        Err(ApiError::new(StatusCode::UNAUTHORIZED, "missing or invalid install token"))
+        Err(ApiError::new(StatusCode::UNAUTHORIZED, "missing or invalid admin token"))
+    }
+}
+
+/// Middleware for the admin router.
+async fn admin_auth(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    match check_token(&state, req.headers()) {
+        Ok(()) => next.run(req).await,
+        Err(err) => err.into_response(),
     }
 }
 
@@ -170,7 +182,7 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "service": "superbirdd",
         "version": env!("CARGO_PKG_VERSION"),
         "active_app_id": status.active_app_id,
-        "install_auth": state.config.install_token.is_some(),
+        "admin_auth": state.config.admin_token.is_some(),
         "display": display,
         "memory": {
             "used_mb": status.ram_used_mb,
@@ -462,7 +474,9 @@ async fn setup_submit(
     }
     let network = state.inner.lock().await.network;
     state.onboarding.complete(network).await;
-    Ok(Json(json!({ "ok": true, "notes": notes })))
+    // The person holding the one-time code from the screen is the owner: hand them the admin
+    // token once, for the developer CLI and OTA (`auth.rs`).
+    Ok(Json(json!({ "ok": true, "notes": notes, "admin_token": state.config.admin_token })))
 }
 
 /// Dev/test only: injects a hardware `InputEvent` (button press or dial tick) exactly as
@@ -1000,7 +1014,7 @@ mod tests {
             app_bind_addr: None,
             apps_dir: dir.clone(),
             dev_apps_dir: None,
-            install_token: token.map(str::to_owned),
+            admin_token: token.map(str::to_owned),
             max_bundle_bytes: 1024 * 1024,
             app_base_url: "http://localhost:8891".into(),
         });
@@ -1136,6 +1150,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn admin_routes_need_the_token_and_public_ones_do_not() {
+        let token = "t".repeat(64);
+        let (state, dir) = test_state(Some(&token));
+        let app = router(state.clone());
+        let send = |req: Request<Body>| app.clone().oneshot(req);
+        let auth = format!("Bearer {token}");
+        let id = Uuid::nil();
+
+        // Admin: rejected without the token.
+        for (method, path) in [
+            ("GET", "/api/media/status".to_string()),
+            ("GET", format!("/api/apps/{id}/config")),
+            ("PUT", format!("/api/apps/{id}/kv")),
+            ("GET", "/api/shell/ws".to_string()),
+            ("POST", "/api/ota/reboot".to_string()),
+            ("POST", "/api/dev/input".to_string()),
+            ("POST", "/api/bluetooth/discoverable".to_string()),
+            ("POST", "/api/spotify/logout".to_string()),
+            ("DELETE", format!("/api/apps/{id}")),
+        ] {
+            let req = Request::builder().method(method).uri(&path).body(Body::empty()).unwrap();
+            assert_eq!(send(req).await.unwrap().status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+            let wrong = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header(header::AUTHORIZATION, format!("Bearer {}", "x".repeat(64)))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(send(wrong).await.unwrap().status(), StatusCode::UNAUTHORIZED, "{method} {path} wrong token");
+        }
+
+        // Admin: accepted with it.
+        let ok = Request::get("/api/media/status").header(header::AUTHORIZATION, &auth).body(Body::empty()).unwrap();
+        assert_eq!(send(ok).await.unwrap().status(), StatusCode::OK);
+
+        // Public: no token needed.
+        for path in ["/api/health", "/api/apps", "/setup", "/api/cast/status", "/api/ota/status", "/cast"] {
+            let req = Request::get(path).body(Body::empty()).unwrap();
+            assert_eq!(send(req).await.unwrap().status(), StatusCode::OK, "{path}");
+        }
+
+        // The owner gets the token once, from a successful setup.
+        let code = state.onboarding.state(superbird_protocol::NetworkLink::Usb).await.setup_code;
+        let setup = Request::post("/api/setup")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "code": code }).to_string()))
+            .unwrap();
+        let resp = send(setup).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["admin_token"], json!(token));
         let _ = std::fs::remove_dir_all(dir);
     }
 

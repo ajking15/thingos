@@ -395,6 +395,15 @@ fn main() -> Result<()> {
         .unwrap_or_else(|_| PathBuf::from("./data/homescreen.json"));
     let daemon_addr =
         std::env::var("SUPERBIRD_ADDR").unwrap_or_else(|_| "127.0.0.1:8891".into());
+    // superbirdd's admin token: SUPERBIRD_ADMIN_TOKEN, else the daemon's token file, which
+    // sits next to the homescreen state file (/var/lib/thingos on device, ./data in host dev).
+    let admin_token = ipc::TokenSource {
+        value: std::env::var("SUPERBIRD_ADMIN_TOKEN").ok(),
+        file: std::env::var("SUPERBIRD_ADMIN_TOKEN_FILE")
+            .map(PathBuf::from)
+            .ok()
+            .or_else(|| state_path.parent().map(|d| d.join("admin-token"))),
+    };
 
     let ui = SuperbirdShell::new()?;
 
@@ -435,7 +444,7 @@ fn main() -> Result<()> {
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<IpcNotice>();
     let ev_rx = Rc::new(RefCell::new(ev_rx));
 
-    let ipc_tx = ipc::spawn_ipc_client(daemon_addr, {
+    let ipc_tx = ipc::spawn_ipc_client(daemon_addr, admin_token, {
         let ui_weak = ui_weak_ipc.clone();
         move |notice| {
             let _ = ev_tx.send(notice);

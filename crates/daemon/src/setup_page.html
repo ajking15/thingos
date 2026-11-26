@@ -81,6 +81,17 @@
     display: grid; place-items: center; background: rgba(52, 211, 153, 0.18); color: var(--ok); font-size: 34px;
   }
   .hidden { display: none; }
+  details.dev { text-align: left; margin-top: 18px; font-size: 13px; color: var(--muted); }
+  details.dev summary { cursor: pointer; }
+  details.dev code {
+    display: block; margin: 8px 0; padding: 10px; border-radius: 10px; word-break: break-all;
+    background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border); color: var(--text);
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  details.dev button {
+    font: inherit; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.08); color: var(--text);
+  }
 </style>
 </head>
 <body>
@@ -127,6 +138,13 @@
     <div class="tick">✓</div>
     <h2 style="margin:0 0 6px">You're all set</h2>
     <p class="lead" style="margin:0" id="doneDetail">Your Car Thing is ready to use.</p>
+    <details class="dev hidden" id="dev">
+      <summary>Developer access</summary>
+      <p>Admin token for installing apps and system updates (<code style="display:inline;padding:0 4px">ctapp push --token</code>).
+        It's shown only now. Keep it private: it controls this device.</p>
+      <code id="token"></code>
+      <button type="button" id="copy">Copy</button>
+    </details>
   </div>
 </main>
 <script>
@@ -177,6 +195,18 @@
       $("form").classList.add("hidden");
       $("done").classList.remove("hidden");
       if (body.notes && body.notes.length) $("doneDetail").textContent = body.notes.join(" ");
+      if (body.admin_token) {
+        $("token").textContent = body.admin_token;
+        $("dev").classList.remove("hidden");
+        $("copy").onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(body.admin_token);
+            $("copy").textContent = "Copied";
+          } catch {
+            $("copy").textContent = "Select and copy the text above";
+          }
+        };
+      }
     } catch (err) {
       msg.className = "msg err";
       msg.textContent = err.message;

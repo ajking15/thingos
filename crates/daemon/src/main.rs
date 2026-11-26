@@ -1,3 +1,4 @@
+mod auth;
 mod cgroup;
 mod hardware;
 mod input;
@@ -40,8 +41,8 @@ async fn main() -> Result<()> {
         )
         .context("QuickJS widget sandbox self-test failed")?;
 
-    if config.install_token.is_none() && !config.bind_addr.starts_with("127.") && !config.bind_addr.starts_with("localhost") {
-        warn!(addr = %config.bind_addr, "Install endpoint is exposed without SUPERBIRD_INSTALL_TOKEN");
+    if config.admin_token.is_none() && !config.bind_addr.starts_with("127.") && !config.bind_addr.starts_with("localhost") {
+        warn!(addr = %config.bind_addr, "Admin endpoints are exposed with SUPERBIRD_AUTH=off");
     }
 
     let listener = TcpListener::bind(&config.bind_addr)

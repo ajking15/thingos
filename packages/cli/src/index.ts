@@ -18,7 +18,8 @@ Usage:
 
 Environment:
   SUPERBIRD_HOST           Target daemon host/URL (default: 127.0.0.1:8891)
-  SUPERBIRD_INSTALL_TOKEN  Optional bearer token for install/uninstall`);
+  SUPERBIRD_ADMIN_TOKEN    Admin token for push/uninstall (shown once on the phone after
+                           device setup; read from ./data/admin-token for a local daemon)`);
 }
 
 function getFlag(args: string[], name: string): string | undefined {

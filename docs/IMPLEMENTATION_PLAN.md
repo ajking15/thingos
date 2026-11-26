@@ -23,7 +23,7 @@ backlight control, evdev button FSM and OTA plumbing exist in the daemon.
 | D3 | Prod image does not install the `superbirdd`/`superbird-shell` packages; it copies Ubuntu-cross-compiled binaries in `ROOTFS_POSTPROCESS`, and silently skips them if missing | `thingos-prod-image.bb`, `build-image.yml` | glibc/ABI mismatch risk; an image can ship with no shell |
 | D4 | Hardware keys reach the shell twice: once from `superbirdd` evdev over IPC, once from Weston/libinput as keyboard events (`1`–`4`, Enter, Esc) handled by the shell's `FocusScope` | `evdev.rs`, `main.slint` | Every button press can fire twice on device |
 | D5 | **No Wi-Fi radio on the board** (see Hardware inventory), yet the daemon hardcodes `wifi_connected: true` and the Settings app asks for an SSID | `daemon/src/state.rs:592`, `packages/apps/settings` | No path to the internet is designed yet; Wi-Fi UI is misleading |
-| D6 | Prod image has empty root password, root SSH, serial autologin; daemon binds `0.0.0.0:8891` with no install token by default | `thingos-prod-image.bb`, `superbirdd.service` | Anyone on the network/USB can install apps or get root |
+| D6 | ~~Prod image has empty root password, root SSH, serial autologin; daemon binds `0.0.0.0:8891` with no install token by default~~ **Fixed** (6.1): admin token on privileged endpoints (`claude/security`), prod image locked down (`claude/image-bringup`) | `thingos-prod-image.bb`, `superbirdd.service` | Anyone on the network/USB can install apps or get root |
 | D7 | No `.swu` is produced (no sw-description / swupdate image recipe); signing is off | `image/meta-thingos` | A/B OTA path cannot be exercised |
 | D8 | `yocto-superbird` pinned to `main` | `image/kas/thingos.yml` | Builds are not reproducible |
 | D9 | `kernel-modules` excluded by `BAD_RECOMMENDATIONS` | `thingos-prod-image.bb` | Only matters for drivers built as modules (e.g. BT PAN/`bnep`, USB host add-ons); upstream builds the board drivers in |
@@ -184,7 +184,7 @@ Tasks: add a `just perf` script that collects these over SSH; run a soak test (2
 
 | Task | Change | Size |
 |---|---|---|
-| 6.1 | Prod security: remove empty root password, root SSH, serial autologin from prod; require install token (paired via onboarding) or signed bundles; bind 8891 to USB/LAN policy | M |
+| 6.1 | Prod security: remove empty root password, root SSH, serial autologin from prod; require install token (paired via onboarding) or signed bundles; bind 8891 to USB/LAN policy. **Done:** generated admin token required on every privileged endpoint (install/OTA/shell/app data/Bluetooth), handed to the owner after setup; prod image has no SSH or empty root password. Open: signed `.ctapp` bundles, and LAN casting is intentionally unauthenticated | M |
 | 6.2 | OTA: add a swupdate image recipe producing a signed `.swu`; enable `SWUPDATE_SIGNING`; test A/B flip + 3-strike rollback on device | L |
 | 6.3 | Permissions audit: verify `kv`, `media.*`, `net.*` permissions are enforced server-side for both web apps and QuickJS widgets | M |
 | 6.4 | SDK stabilization: version the manifest (`min_os_version`), freeze `WidgetNode` v1 (add `image`), publish `@superbird/sdk` + `ctapp` CLI, keep `docs/BUILDING_APPS.md` in sync | M |

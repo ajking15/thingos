@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildCtapp } from "./build.ts";
@@ -29,6 +29,38 @@ export function daemonBaseUrl(host?: string): string {
   return raw.includes(":") ? `http://${raw}` : `http://${raw}:8891`;
 }
 
+/**
+ * superbirdd's admin token, in order: `--token`, `SUPERBIRD_ADMIN_TOKEN` (or the older
+ * `SUPERBIRD_INSTALL_TOKEN`), then — only for a daemon on this machine — its token file
+ * (`SUPERBIRD_ADMIN_TOKEN_FILE`, default `./data/admin-token` as written by `just dev`).
+ * For a device, the token is shown once on the phone after first-boot setup.
+ */
+export function resolveToken(explicit: string | undefined, baseUrl: string): string | undefined {
+  const fromEnv = process.env.SUPERBIRD_ADMIN_TOKEN || process.env.SUPERBIRD_INSTALL_TOKEN;
+  if (explicit) return explicit;
+  if (fromEnv) return fromEnv;
+  let host = "";
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return undefined;
+  }
+  if (!["127.0.0.1", "localhost", "[::1]", "::1"].includes(host)) return undefined;
+  const file = process.env.SUPERBIRD_ADMIN_TOKEN_FILE || "./data/admin-token";
+  try {
+    const token = readFileSync(file, "utf8").trim();
+    return token || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function authHint(status: number): string {
+  return status === 401
+    ? " (pass --token or set SUPERBIRD_ADMIN_TOKEN; for a device the token is shown once on the phone after setup)"
+    : "";
+}
+
 export async function pushCtapp(options: PushOptions): Promise<InstallResponse> {
   const targetPath = resolve(options.target);
   if (!existsSync(targetPath)) {
@@ -52,7 +84,7 @@ export async function pushCtapp(options: PushOptions): Promise<InstallResponse> 
     const bytes = new Uint8Array(await Bun.file(ctappPath).arrayBuffer());
     const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
     const baseUrl = daemonBaseUrl(options.host);
-    const token = options.token || process.env.SUPERBIRD_INSTALL_TOKEN;
+    const token = resolveToken(options.token, baseUrl);
 
     const headers: Record<string, string> = {
       "content-type": "application/octet-stream",
@@ -81,7 +113,7 @@ export async function pushCtapp(options: PushOptions): Promise<InstallResponse> 
         typeof body === "object" && body && "error" in body
           ? String((body as { error: unknown }).error)
           : text;
-      throw new Error(`Install failed (HTTP ${res.status}): ${msg}`);
+      throw new Error(`Install failed (HTTP ${res.status}): ${msg}${authHint(res.status)}`);
     }
 
     return body as InstallResponse;
@@ -104,7 +136,7 @@ export async function listInstalledApps(host?: string): Promise<AppManifest[]> {
 
 export async function uninstallApp(appId: string, host?: string, token?: string): Promise<void> {
   const baseUrl = daemonBaseUrl(host);
-  const auth = token || process.env.SUPERBIRD_INSTALL_TOKEN;
+  const auth = resolveToken(token, baseUrl);
   const headers: Record<string, string> = {};
   if (auth) {
     headers["authorization"] = `Bearer ${auth}`;
@@ -114,6 +146,6 @@ export async function uninstallApp(appId: string, host?: string, token?: string)
     headers,
   });
   if (!res.ok) {
-    throw new Error(`DELETE /api/apps/${appId} failed (HTTP ${res.status}): ${await res.text()}`);
+    throw new Error(`DELETE /api/apps/${appId} failed (HTTP ${res.status}): ${await res.text()}${authHint(res.status)}`);
   }
 }
