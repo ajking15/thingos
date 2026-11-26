@@ -3,7 +3,9 @@
 //! - **Weather** comes from Open-Meteo (free, no API key) for the city set in the Weather
 //!   app's config (`city`, `units`), with `SUPERBIRD_WEATHER_CITY` / `SUPERBIRD_WEATHER_UNITS`
 //!   as a fallback. Only the city name (geocoding) and its coordinates (forecast) are sent.
-//! - **Next event** is read from the Calendar app's KV store (`events`, entered in the app).
+//! - **Agenda** comes from the calendar link (`.ics`) set on the phone during setup (stored
+//!   as the Calendar app's `ics_url` config; `SUPERBIRD_CALENDAR_ICS` as a fallback), see
+//!   `calendar.rs`. Without a link, the Calendar app's KV `events` (today only) are used.
 //!
 //! The daemon owns this data: it pushes `WeatherUpdated` / `AgendaUpdated` to the shell and
 //! merges it into the Weather and Calendar apps' QuickJS widget state (see `widget_live_state`).
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Timelike;
 use serde_json::{json, Value};
-use superbird_protocol::{AgendaItem, DaemonEvent, WeatherState};
+use superbird_protocol::{AgendaItem, DayForecast, DaemonEvent, HourForecast, WeatherState};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -27,6 +29,8 @@ pub const CALENDAR_APP_ID: &str = "019a4f12-8b3c-7000-8000-000000000003";
 const WEATHER_REFRESH: Duration = Duration::from_secs(15 * 60);
 const WEATHER_RETRY: Duration = Duration::from_secs(2 * 60);
 const TICK: Duration = Duration::from_secs(20);
+const CALENDAR_REFRESH: Duration = Duration::from_secs(15 * 60);
+const CALENDAR_RETRY: Duration = Duration::from_secs(3 * 60);
 
 /// Latest values, kept in `DaemonState`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,6 +38,10 @@ pub struct Today {
     pub weather: Option<WeatherState>,
     pub weather_note: Option<String>,
     pub next_event: Option<AgendaItem>,
+    /// Coming week for the Calendar screen.
+    pub upcoming: Vec<AgendaItem>,
+    /// Why the agenda is empty or stale, e.g. "Add a calendar link in phone setup".
+    pub agenda_note: Option<String>,
     /// "10:42" and "Wed, Nov 25" for the Calendar app's widget (refreshed each minute).
     pub time: String,
     pub date: String,
@@ -50,6 +58,8 @@ impl Today {
     pub fn agenda_event(&self) -> DaemonEvent {
         DaemonEvent::AgendaUpdated {
             next: self.next_event.clone(),
+            upcoming: self.upcoming.clone(),
+            note: self.agenda_note.clone(),
         }
     }
 }
@@ -100,6 +110,31 @@ pub fn write_weather_config(apps_dir: &Path, city: &str, unit: &str) -> std::io:
         .unwrap_or_default();
     cfg.insert("city".into(), json!(city));
     cfg.insert("units".into(), json!(normalize_unit(Some(unit))));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(cfg))?)
+}
+
+/// Calendar feed link: the Calendar app's `ics_url`, else `SUPERBIRD_CALENDAR_ICS`.
+pub fn calendar_url(apps_dir: &Path) -> Option<String> {
+    read_json(&app_store(apps_dir, CALENDAR_APP_ID, "config.json"))
+        .and_then(|c| c.get("ics_url").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| std::env::var("SUPERBIRD_CALENDAR_ICS").ok())
+        .and_then(|u| crate::calendar::normalize_url(&u))
+}
+
+/// Sets (or, with an empty link, clears) the Calendar app's `ics_url`.
+pub fn write_calendar_url(apps_dir: &Path, url: &str) -> std::io::Result<()> {
+    let path = app_store(apps_dir, CALENDAR_APP_ID, "config.json");
+    let mut cfg = read_json(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if url.trim().is_empty() {
+        cfg.remove("ics_url");
+    } else {
+        cfg.insert("ics_url".into(), json!(url.trim()));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -196,27 +231,109 @@ pub fn pick_location(geo: &Value, hint: Option<&str>) -> Option<(f64, f64)> {
     Some((best.get("latitude")?.as_f64()?, best.get("longitude")?.as_f64()?))
 }
 
-/// Builds the home-screen weather from an Open-Meteo forecast response.
+/// Builds the weather (current conditions, next hours, week) from an Open-Meteo response.
 pub fn parse_forecast(cfg: &WeatherConfig, fc: &Value) -> Option<WeatherState> {
     let current = fc.get("current")?;
     let temp = current.get("temperature_2m")?.as_f64()?;
     let code = current.get("weather_code")?.as_i64()?;
+    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
     let daily = fc.get("daily")?;
-    let first = |k: &str| daily.get(k)?.as_array()?.first()?.as_f64();
+    let col = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
     let (condition, icon) = describe_wmo(code);
+
+    let d_max = col(daily, "temperature_2m_max");
+    let d_min = col(daily, "temperature_2m_min");
+    let d_code = col(daily, "weather_code");
+    let d_pop = col(daily, "precipitation_probability_max");
+    let d_time = col(daily, "time");
+    let pct = |v: Option<&Value>| v.and_then(Value::as_f64).map(|p| p.clamp(0.0, 100.0).round() as u8).unwrap_or(0);
+    let daily_list: Vec<DayForecast> = (0..d_max.len().min(d_min.len()).min(7))
+        .filter_map(|i| {
+            let (cond, icon) = describe_wmo(d_code.get(i).and_then(Value::as_i64).unwrap_or(code));
+            let label = if i == 0 {
+                "Today".to_string()
+            } else {
+                d_time
+                    .get(i)
+                    .and_then(Value::as_str)
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    .map(|d| d.format("%a").to_string())
+                    .unwrap_or_default()
+            };
+            Some(DayForecast {
+                label,
+                high: d_max[i].as_f64()?.round() as i32,
+                low: d_min[i].as_f64()?.round() as i32,
+                icon: icon.to_string(),
+                condition: cond.to_string(),
+                precip_pct: pct(d_pop.get(i)),
+            })
+        })
+        .collect();
+
+    // Hourly entries from the current hour on. Times are local ("2026-11-25T14:00").
+    let mut hourly_list = Vec::new();
+    if let Some(hourly) = fc.get("hourly") {
+        let h_time = col(hourly, "time");
+        let h_temp = col(hourly, "temperature_2m");
+        let h_code = col(hourly, "weather_code");
+        let h_pop = col(hourly, "precipitation_probability");
+        let now_hour = current
+            .get("time")
+            .and_then(Value::as_str)
+            .map(|t| t.get(..13).unwrap_or(t).to_string())
+            .unwrap_or_default();
+        let first = h_time
+            .iter()
+            .position(|t| t.as_str().is_some_and(|t| t.get(..13).unwrap_or(t) >= now_hour.as_str()))
+            .unwrap_or(0);
+        for i in first..h_time.len().min(h_temp.len()) {
+            if hourly_list.len() == 12 {
+                break;
+            }
+            let Some(t) = h_temp[i].as_f64() else { continue };
+            let label = if hourly_list.is_empty() {
+                "Now".to_string()
+            } else {
+                h_time[i]
+                    .as_str()
+                    .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").ok())
+                    .map(|dt| {
+                        let h = dt.hour();
+                        let h12 = match h % 12 { 0 => 12, x => x };
+                        format!("{h12} {}", if h < 12 { "AM" } else { "PM" })
+                    })
+                    .unwrap_or_default()
+            };
+            hourly_list.push(HourForecast {
+                label,
+                temp: t.round() as i32,
+                icon: describe_wmo(h_code.get(i).and_then(Value::as_i64).unwrap_or(code)).1.to_string(),
+                precip_pct: pct(h_pop.get(i)),
+            });
+        }
+    }
+
+    let today = daily_list.first();
     Some(WeatherState {
         city: split_city(&cfg.city).0.to_string(),
         temp: temp.round() as i32,
-        high: first("temperature_2m_max")?.round() as i32,
-        low: first("temperature_2m_min")?.round() as i32,
+        high: today.map(|d| d.high).or_else(|| d_max.first()?.as_f64().map(|v| v.round() as i32))?,
+        low: today.map(|d| d.low).or_else(|| d_min.first()?.as_f64().map(|v| v.round() as i32))?,
         unit: cfg.unit.clone(),
         condition: condition.to_string(),
         icon: icon.to_string(),
+        feels_like: num(current, "apparent_temperature").unwrap_or(temp).round() as i32,
+        humidity: num(current, "relative_humidity_2m").unwrap_or(0.0).clamp(0.0, 100.0).round() as u8,
+        wind: num(current, "wind_speed_10m").unwrap_or(0.0).round() as i32,
+        precip_pct: today.map(|d| d.precip_pct).unwrap_or(0),
+        hourly: hourly_list,
+        daily: daily_list,
     })
 }
 
 struct WeatherClient {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     geocache: Mutex<HashMap<String, (f64, f64)>>,
 }
 
@@ -258,17 +375,21 @@ impl WeatherClient {
                 ll
             }
         };
-        let unit = if cfg.unit == "C" { "celsius" } else { "fahrenheit" };
+        let (unit, wind_unit) = if cfg.unit == "C" { ("celsius", "kmh") } else { ("fahrenheit", "mph") };
+        // SUPERBIRD_FORECAST_URL points at a mock server in tests and host dev.
+        let base = std::env::var("SUPERBIRD_FORECAST_URL").unwrap_or_else(|_| "https://api.open-meteo.com/v1/forecast".into());
         let url = url::Url::parse_with_params(
-            "https://api.open-meteo.com/v1/forecast",
+            &base,
             &[
                 ("latitude", lat.to_string().as_str()),
                 ("longitude", lon.to_string().as_str()),
-                ("current", "temperature_2m,weather_code"),
-                ("daily", "temperature_2m_max,temperature_2m_min"),
+                ("current", "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code"),
+                ("hourly", "temperature_2m,weather_code,precipitation_probability"),
+                ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"),
                 ("temperature_unit", unit),
+                ("wind_speed_unit", wind_unit),
                 ("timezone", "auto"),
-                ("forecast_days", "1"),
+                ("forecast_days", "7"),
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -313,12 +434,17 @@ pub fn widget_live_state(app_id: Uuid, today: &Today) -> Option<serde_json::Map<
 /// `tzset()` (with `TZ` unset) re-reads `/etc/localtime` when the file it resolves to changes,
 /// so the offset comes from `tzset` + `localtime_r` instead. No environment is modified.
 pub fn local_now() -> chrono::NaiveDateTime {
+    local_from_unix(chrono::Utc::now().timestamp())
+}
+
+/// Local wall time of a Unix timestamp, in the device's current zone (see `local_now`).
+pub fn local_from_unix(ts: i64) -> chrono::NaiveDateTime {
     // POSIX; present in glibc and macOS libc, but not exported by the `libc` crate everywhere.
     extern "C" {
         fn tzset();
     }
-    let now = chrono::Utc::now();
-    let secs = now.timestamp() as libc::time_t;
+    let now = chrono::DateTime::from_timestamp(ts, 0).unwrap_or_default();
+    let secs = ts as libc::time_t;
     // SAFETY: `tzset` and `localtime_r` only read process state; `tm` is a plain C struct
     // that `localtime_r` fills in, and we check its return value before using it.
     let offset_secs = unsafe {
@@ -356,18 +482,93 @@ pub fn spawn(state: AppState) {
         let apps_dir = state.config.apps_dir.clone();
         let mut last_cfg: Option<WeatherConfig> = None;
         let mut last_fetch: Option<(Instant, bool)> = None; // (when, succeeded)
+        // Calendar feed: parsed occurrences only (the raw feed is dropped after parsing).
+        let mut cal_url: Option<String> = None;
+        let mut cal_fetch: Option<(Instant, bool)> = None;
+        let mut cal_occ: Vec<crate::calendar::Occurrence> = Vec::new();
+        let mut cal_error: Option<String> = None;
         let mut ticker = tokio::time::interval(TICK);
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = state.today_refresh.notified() => {
+                    last_fetch = None;
+                    cal_fetch = None;
+                }
+            }
 
-            // Agenda + clock text (cheap file read).
+            // Calendar feed (every 15 minutes, or when the link changes).
+            let url = calendar_url(&apps_dir);
+            if url != cal_url {
+                cal_url = url.clone();
+                cal_fetch = None;
+                cal_occ.clear();
+                cal_error = None;
+            }
+            if let Some(url) = &url {
+                let due = match cal_fetch {
+                    None => true,
+                    Some((at, ok)) => at.elapsed() >= if ok { CALENDAR_REFRESH } else { CALENDAR_RETRY },
+                };
+                if due {
+                    match crate::calendar::fetch(&client.http, url).await {
+                        Ok(feed) => {
+                            let from = local_now().date().and_time(chrono::NaiveTime::MIN);
+                            let to = from + chrono::Duration::days(crate::calendar::WINDOW_DAYS);
+                            cal_occ = crate::calendar::occurrences(&feed, from, to, &local_from_unix);
+                            info!(events = cal_occ.len(), "Calendar feed updated");
+                            cal_error = None;
+                            cal_fetch = Some((Instant::now(), true));
+                        }
+                        Err(err) => {
+                            warn!(%err, "Calendar fetch failed");
+                            cal_error = Some(err);
+                            cal_fetch = Some((Instant::now(), false));
+                        }
+                    }
+                }
+            }
+
+            // Agenda + clock text.
             let (time, date, now_min) = clock_strings();
-            let next = next_agenda(&read_agenda(&apps_dir), now_min);
+            let now = local_now();
+            let (next, upcoming, note) = if url.is_some() {
+                let note = match (&cal_error, cal_occ.is_empty()) {
+                    (Some(err), true) => Some(err.clone()),
+                    (Some(_), false) => Some("Showing the last calendar update".to_string()),
+                    (None, true) if cal_fetch.is_none() => Some("Loading your calendar…".to_string()),
+                    (None, true) => Some("Nothing on your calendar this week".to_string()),
+                    (None, false) => None,
+                };
+                let upcoming = crate::calendar::agenda(&cal_occ, now);
+                let note = if upcoming.is_empty() && note.is_none() { Some("Nothing else this week".to_string()) } else { note };
+                (crate::calendar::next_today(&cal_occ, now), upcoming, note)
+            } else {
+                let items = read_agenda(&apps_dir);
+                let mut today: Vec<AgendaItem> = items
+                    .iter()
+                    .filter(|i| parse_time_minutes(&i.time).is_some_and(|m| m >= now_min))
+                    .cloned()
+                    .map(|mut i| {
+                        i.day = "Today".into();
+                        i
+                    })
+                    .collect();
+                today.sort_by_key(|i| parse_time_minutes(&i.time));
+                (
+                    next_agenda(&items, now_min),
+                    today,
+                    Some("Add a calendar link in phone setup (Settings → Set up phone again)".to_string()),
+                )
+            };
             let (agenda_changed, clock_changed) = {
                 let mut st = state.inner.lock().await;
-                let agenda_changed = st.today.next_event != next;
+                let agenda_changed =
+                    st.today.next_event != next || st.today.upcoming != upcoming || st.today.agenda_note != note;
                 let clock_changed = st.today.time != time || st.today.date != date;
                 st.today.next_event = next;
+                st.today.upcoming = upcoming;
+                st.today.agenda_note = note;
                 st.today.time = time;
                 st.today.date = date;
                 (agenda_changed, clock_changed)
@@ -434,7 +635,7 @@ mod tests {
     use super::*;
 
     fn item(time: &str, title: &str) -> AgendaItem {
-        AgendaItem { time: time.into(), title: title.into(), location: String::new() }
+        AgendaItem { time: time.into(), title: title.into(), location: String::new(), day: String::new(), duration: String::new() }
     }
 
     #[test]
@@ -520,9 +721,39 @@ mod tests {
         });
         let w = parse_forecast(&cfg, &fc).unwrap();
         assert_eq!((w.temp, w.high, w.low), (72, 76, 58));
+        assert_eq!(w.feels_like, 72, "falls back to the temperature");
+        assert!(w.hourly.is_empty());
         assert_eq!(w.city, "Manvel");
         assert_eq!((w.condition.as_str(), w.icon.as_str()), ("Partly Cloudy", "cloud-sun"));
         assert!(parse_forecast(&cfg, &json!({"current": {}})).is_none());
+    }
+
+    #[test]
+    fn parses_hourly_and_weekly_forecast() {
+        let cfg = WeatherConfig { city: "Austin".into(), unit: "F".into() };
+        let fc = json!({
+            "current": {"time": "2026-11-25T14:15", "temperature_2m": 70.0, "apparent_temperature": 68.4,
+                        "relative_humidity_2m": 41, "wind_speed_10m": 8.6, "weather_code": 0},
+            "hourly": {
+                "time": ["2026-11-25T13:00", "2026-11-25T14:00", "2026-11-25T15:00", "2026-11-25T23:00", "2026-11-26T00:00"],
+                "temperature_2m": [69.0, 70.2, 71.0, 60.0, 59.0],
+                "weather_code": [0, 0, 2, 61, 3],
+                "precipitation_probability": [0, 0, 10, 60, 20]
+            },
+            "daily": {
+                "time": ["2026-11-25", "2026-11-26"],
+                "weather_code": [0, 61],
+                "temperature_2m_max": [74.0, 66.0],
+                "temperature_2m_min": [55.0, 50.0],
+                "precipitation_probability_max": [10, 80]
+            }
+        });
+        let w = parse_forecast(&cfg, &fc).unwrap();
+        assert_eq!((w.feels_like, w.humidity, w.wind, w.precip_pct), (68, 41, 9, 10));
+        let hours: Vec<(&str, i32, &str)> = w.hourly.iter().map(|h| (h.label.as_str(), h.temp, h.icon.as_str())).collect();
+        assert_eq!(hours, vec![("Now", 70, "sun"), ("3 PM", 71, "cloud-sun"), ("11 PM", 60, "rain"), ("12 AM", 59, "cloud")]);
+        let days: Vec<(&str, i32, i32, u8)> = w.daily.iter().map(|d| (d.label.as_str(), d.high, d.low, d.precip_pct)).collect();
+        assert_eq!(days, vec![("Today", 74, 55, 10), ("Thu", 66, 50, 80)]);
     }
 
     #[test]
@@ -539,7 +770,21 @@ mod tests {
             weather_config(&dir),
             Some(WeatherConfig { city: "Manvel, TX".into(), unit: "C".into() })
         );
-        assert_eq!(read_agenda(&dir), vec![AgendaItem { time: "2:00 PM".into(), title: "Sync".into(), location: "Meet".into() }]);
+        assert_eq!(
+            read_agenda(&dir),
+            vec![AgendaItem {
+                time: "2:00 PM".into(),
+                title: "Sync".into(),
+                location: "Meet".into(),
+                day: String::new(),
+                duration: String::new(),
+            }]
+        );
+        assert_eq!(calendar_url(&dir), None);
+        write_calendar_url(&dir, "webcal://example.com/cal.ics").unwrap();
+        assert_eq!(calendar_url(&dir), Some("https://example.com/cal.ics".into()));
+        write_calendar_url(&dir, "").unwrap();
+        assert_eq!(calendar_url(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -554,6 +799,12 @@ mod tests {
                 unit: "F".into(),
                 condition: "Clear".into(),
                 icon: "sun".into(),
+                feels_like: 72,
+                humidity: 0,
+                wind: 0,
+                precip_pct: 0,
+                hourly: vec![],
+                daily: vec![],
             }),
             time: "10:42".into(),
             date: "Wed, Nov 25".into(),

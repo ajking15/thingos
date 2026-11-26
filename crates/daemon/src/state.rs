@@ -127,6 +127,10 @@ pub struct AppState {
     pub onboarding: Arc<crate::onboarding::Onboarding>,
     /// Push-to-talk voice assistant over Bluetooth hands-free (see `voice/mod.rs`).
     pub voice: Arc<crate::voice::Voice>,
+    /// Wakes the weather/calendar loop for an immediate refresh (`today.rs`).
+    pub today_refresh: Arc<tokio::sync::Notify>,
+    /// superbirdd's public port (for QR code URLs).
+    pub public_port: u16,
 }
 
 impl AppState {
@@ -168,15 +172,6 @@ impl AppState {
             network: crate::hardware::network::current_link(),
             slices: crate::lifecycle::psi::read_slice_memory(),
         }));
-        let spotify_cfg = SpotifyConfig::from_env(&config.app_base_url);
-        let media_bridge = MediaBridge::start(
-            spotify_cfg,
-            config.apps_dir.join(".artwork-cache"),
-            inner.clone(),
-            events.clone(),
-        );
-        let ota = OtaManager::discover_default();
-        let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
         // State lives next to an `apps` dir (/var/lib/thingos on device, ./data in host dev);
         // any other apps dir (e.g. a test temp dir) keeps it inside, never in a shared parent.
         let state_dir = crate::auth::state_dir(&config.apps_dir);
@@ -186,6 +181,15 @@ impl AppState {
             .next()
             .and_then(|p| p.parse().ok())
             .unwrap_or(8891);
+        let spotify_cfg = SpotifyConfig::from_env(&state_dir, port);
+        let media_bridge = MediaBridge::start(
+            spotify_cfg,
+            config.apps_dir.join(".artwork-cache"),
+            inner.clone(),
+            events.clone(),
+        );
+        let ota = OtaManager::discover_default();
+        let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
         let onboarding = Arc::new(crate::onboarding::Onboarding::new(&state_dir, port, events.clone()));
         let voice = crate::voice::Voice::new(events.clone());
         Self {
@@ -200,7 +204,21 @@ impl AppState {
             cast,
             onboarding,
             voice,
+            today_refresh: Arc::new(tokio::sync::Notify::new()),
+            public_port: port,
         }
+    }
+
+    /// Spotify link status for the shell.
+    pub async fn spotify_event(&self) -> DaemonEvent {
+        let s = self.media_bridge.spotify.status().await;
+        DaemonEvent::SpotifyUpdated(superbird_protocol::SpotifyLinkState {
+            configured: s.configured,
+            authenticated: s.authenticated,
+            active_device: s.active_device,
+            link_url: s.link_url,
+            last_error: s.last_error,
+        })
     }
 
     /// An app asked to run phone setup again: bring the home screen forward (pausing the
@@ -457,6 +475,7 @@ impl AppState {
             st.today.agenda_event(),
             DaemonEvent::OnboardingUpdated(self.onboarding.state(st.network).await),
             DaemonEvent::VoiceUpdated(self.voice.state().await),
+            self.spotify_event().await,
         ];
         let ids: Vec<String> = st.widgets.keys().cloned().collect();
         for id in ids {
@@ -690,6 +709,91 @@ impl AppState {
                 }
                 return;
             }
+            ShellCommand::BluetoothDiscoverable { seconds } => {
+                drop(st);
+                let seconds = seconds.min(300);
+                let message = match self
+                    .media_bridge
+                    .avrcp
+                    .set_discoverable(seconds, self.onboarding.device_name())
+                    .await
+                {
+                    Ok(true) => format!("Pair from your phone: pick “{}” in Bluetooth settings", self.onboarding.device_name()),
+                    Ok(false) => "Bluetooth isn't available on this machine".to_string(),
+                    Err(err) => format!("Couldn't make the device discoverable ({err})"),
+                };
+                self.emit(DaemonEvent::Toast { message });
+                return;
+            }
+            ShellCommand::SpotifyLinkStart => {
+                drop(st);
+                let port = self.public_port;
+                self.media_bridge
+                    .spotify
+                    .link_start(|code| crate::onboarding::page_url("spotify", code, port))
+                    .await;
+                let ev = self.spotify_event().await;
+                self.emit(ev);
+                return;
+            }
+            ShellCommand::SpotifyLinkCancel => {
+                drop(st);
+                self.media_bridge.spotify.link_cancel().await;
+                let ev = self.spotify_event().await;
+                self.emit(ev);
+                return;
+            }
+            ShellCommand::SpotifyLogout => {
+                drop(st);
+                let _ = self.media_bridge.spotify.logout().await;
+                let ev = self.spotify_event().await;
+                self.emit(ev);
+                self.emit(DaemonEvent::Toast { message: "Disconnected from Spotify".into() });
+                return;
+            }
+            ShellCommand::SpotifyListDevices => {
+                drop(st);
+                match self.media_bridge.spotify.list_devices().await {
+                    Ok(list) => {
+                        let devices = list
+                            .into_iter()
+                            .filter_map(|d| {
+                                Some(superbird_protocol::SpotifyDeviceInfo {
+                                    id: d.id?,
+                                    name: d.name,
+                                    kind: d.device_type,
+                                    is_active: d.is_active,
+                                })
+                            })
+                            .collect();
+                        self.emit(DaemonEvent::SpotifyDevices { devices });
+                    }
+                    Err(err) => {
+                        warn!(%err, "Listing Spotify devices failed");
+                        self.emit(DaemonEvent::SpotifyDevices { devices: vec![] });
+                    }
+                }
+                return;
+            }
+            ShellCommand::SpotifyTransfer { device_id } => {
+                drop(st);
+                let message = match self
+                    .media_bridge
+                    .spotify
+                    .send_command(MediaCommand::TransferDevice(device_id), true)
+                    .await
+                {
+                    Ok(()) => "Moving playback…".to_string(),
+                    Err(err) => format!("Couldn't switch devices ({err})"),
+                };
+                self.emit(DaemonEvent::Toast { message });
+                return;
+            }
+            ShellCommand::RefreshToday => {
+                drop(st);
+                self.today_refresh.notify_one();
+                return;
+            }
             ShellCommand::WakeDisplay => {
                 drop(st);
                 self.display.wake().await;
@@ -740,6 +844,7 @@ fn status_of(st: &DaemonState, bluetooth_connected: bool) -> SystemStatus {
         active_slot: "A".into(),
         active_app_id: st.lifecycle.active_app(),
         app_frozen: st.lifecycle.is_frozen(),
+        os_version: env!("CARGO_PKG_VERSION").to_string(),
     }
 }
 

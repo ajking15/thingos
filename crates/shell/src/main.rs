@@ -1,4 +1,5 @@
 mod activity;
+mod apps;
 mod builtin;
 mod clock;
 mod qr;
@@ -176,6 +177,236 @@ fn sync_onboarding(ui: &SuperbirdShell, st: &HomescreenState) {
     }
 }
 
+thread_local! {
+    /// Last Spotify link QR code: (url, image).
+    static LINK_QR: RefCell<Option<(String, slint::Image)>> = const { RefCell::new(None) };
+}
+
+fn qr_cached(cache: &'static std::thread::LocalKey<RefCell<Option<(String, slint::Image)>>>, url: &str) -> Option<slint::Image> {
+    cache.with(|c| {
+        if let Some((cached, img)) = &*c.borrow() {
+            if cached == url {
+                return Some(img.clone());
+            }
+        }
+        let img = qr::image(url, 4)?;
+        *c.borrow_mut() = Some((url.to_string(), img.clone()));
+        Some(img)
+    })
+}
+
+fn shared(s: impl AsRef<str>) -> SharedString {
+    SharedString::from(s.as_ref())
+}
+
+/// Item counts the dial needs on the open app screen.
+fn app_counts(st: &HomescreenState) -> apps::Counts {
+    apps::Counts {
+        days: st.weather.as_ref().map_or(0, |w| w.daily.len() as i32),
+        events: st.upcoming.len() as i32,
+        devices: st.spotify_devices.len() as i32,
+    }
+}
+
+/// Fills `AppData` for the open native screen (cheap no-op when none is open).
+fn sync_apps(ui: &SuperbirdShell, st: &HomescreenState) {
+    let data = ui.global::<AppData>();
+    let nav = &st.nav;
+    let Some(screen) = nav.screen else {
+        if data.get_screen() != 0 {
+            data.set_screen(0);
+        }
+        return;
+    };
+    data.set_screen(screen as i32);
+    data.set_clock(ui.get_clock_text());
+    data.set_focus(nav.focus);
+    match screen {
+        apps::Screen::NowPlaying => {
+            let m = &st.media;
+            data.set_np_title(shared(&m.track_title));
+            data.set_np_artist(shared(&m.artist));
+            data.set_np_album(shared(&m.album));
+            let art = artwork_image(m.artwork_file.as_deref());
+            data.set_np_has_art(art.is_some());
+            data.set_np_art(art.unwrap_or_default());
+            data.set_np_playing(m.is_playing);
+            let pos = apps::live_position(m.position_ms, m.duration_ms, m.is_playing, st.media_at);
+            data.set_np_pos(shared(apps::fmt_ms(pos)));
+            data.set_np_dur(shared(apps::fmt_ms(m.duration_ms)));
+            data.set_np_progress(if m.duration_ms > 0 { pos as f32 / m.duration_ms as f32 } else { 0.0 });
+            data.set_np_volume(m.volume_pct as i32);
+            let phone = st.onboarding.as_ref().and_then(|o| o.phone_name.clone());
+            let source = match (&st.spotify.active_device, st.spotify.authenticated, st.bluetooth_connected) {
+                (Some(dev), true, _) => format!("Spotify · {dev}"),
+                (_, _, true) => format!("Bluetooth · {}", phone.as_deref().unwrap_or("phone")),
+                _ => String::new(),
+            };
+            data.set_np_source(shared(source));
+            data.set_np_status(shared(if st.bluetooth_connected || st.spotify.authenticated {
+                ""
+            } else {
+                "Connect your phone (Settings → Phone) to see what's playing"
+            }));
+            data.set_np_can_devices(st.spotify.authenticated);
+            data.set_np_devices_open(nav.devices_open);
+            data.set_np_devices_loading(nav.devices_loading);
+            data.set_np_device_focus(nav.device_focus);
+            let devices: Vec<UiDevice> = st
+                .spotify_devices
+                .iter()
+                .map(|d| UiDevice { name: shared(&d.name), icon: shared(apps::device_icon(&d.kind)), active: d.is_active })
+                .collect();
+            data.set_np_devices(ModelRc::new(VecModel::from(devices)));
+        }
+        apps::Screen::Weather => match &st.weather {
+            Some(w) => {
+                data.set_w_has(true);
+                data.set_w_city(shared(&w.city));
+                data.set_w_temp(shared(format!("{}°", w.temp)));
+                data.set_w_condition(shared(&w.condition));
+                data.set_w_icon(shared(&w.icon));
+                let (hilo, feels, humidity, wind) = apps::weather_lines(w);
+                data.set_w_hilo(shared(hilo));
+                data.set_w_feels(shared(feels));
+                data.set_w_humidity(shared(humidity));
+                data.set_w_wind(shared(wind));
+                data.set_w_precip(shared(format!("{}%", w.precip_pct)));
+                let pct = |p: u8| if p >= 20 { format!("{p}%") } else { String::new() };
+                let hours: Vec<UiHour> = w
+                    .hourly
+                    .iter()
+                    .map(|h| UiHour { label: shared(&h.label), temp: shared(format!("{}°", h.temp)), icon: shared(&h.icon), precip: shared(pct(h.precip_pct)) })
+                    .collect();
+                data.set_w_hours(ModelRc::new(VecModel::from(hours)));
+                let days: Vec<UiDay> = w
+                    .daily
+                    .iter()
+                    .zip(apps::day_ranges(&w.daily))
+                    .map(|(d, (lo, hi))| UiDay {
+                        label: shared(&d.label),
+                        hi: shared(format!("{}°", d.high)),
+                        lo: shared(format!("{}°", d.low)),
+                        icon: shared(&d.icon),
+                        condition: shared(&d.condition),
+                        precip: shared(pct(d.precip_pct)),
+                        lo_pos: lo,
+                        hi_pos: hi,
+                    })
+                    .collect();
+                data.set_w_days(ModelRc::new(VecModel::from(days)));
+            }
+            None => {
+                data.set_w_has(false);
+                data.set_w_city(shared(""));
+                data.set_w_note(shared(st.weather_note.as_deref().unwrap_or("")));
+            }
+        },
+        apps::Screen::Calendar => {
+            let now = clock::now_local();
+            data.set_c_weekday(shared(now.format("%A").to_string()));
+            data.set_c_day(shared(now.format("%-d").to_string()));
+            data.set_c_month(shared(now.format("%B %Y").to_string()));
+            data.set_c_next_title(shared(st.next_event.as_ref().map(|e| e.title.as_str()).unwrap_or("")));
+            data.set_c_next_time(shared(
+                st.next_event
+                    .as_ref()
+                    .map(|e| if e.duration.is_empty() { e.time.clone() } else { format!("{} · {}", e.time, e.duration) })
+                    .unwrap_or_default(),
+            ));
+            let (rows, content_h) = apps::agenda_rows(&st.upcoming);
+            let note = st.agenda_note.clone().unwrap_or_default();
+            let view_h = 388.0 - if !note.is_empty() && !rows.is_empty() { 44.0 } else { 16.0 };
+            let scroll = rows
+                .iter()
+                .find(|r| r.event_index == nav.focus)
+                .map(|r| apps::scroll_for(r.y, 64.0, content_h, view_h))
+                .unwrap_or(0.0);
+            let ui_rows: Vec<UiAgendaRow> = rows
+                .iter()
+                .map(|r| {
+                    let it = r.item.clone().unwrap_or(superbird_protocol::AgendaItem {
+                        time: String::new(),
+                        title: String::new(),
+                        location: String::new(),
+                        day: String::new(),
+                        duration: String::new(),
+                    });
+                    UiAgendaRow {
+                        is_header: r.header.is_some(),
+                        event_index: r.event_index,
+                        y: r.y,
+                        day: shared(r.header.as_deref().unwrap_or("")),
+                        time: shared(&it.time),
+                        title: shared(&it.title),
+                        location: shared(&it.location),
+                        duration: shared(&it.duration),
+                    }
+                })
+                .collect();
+            data.set_c_event_count(st.upcoming.len() as i32);
+            data.set_c_rows(ModelRc::new(VecModel::from(ui_rows)));
+            data.set_c_content_height(content_h);
+            data.set_c_scroll(scroll);
+            data.set_c_note(shared(note));
+        }
+        apps::Screen::Settings => {
+            let phone = st.onboarding.as_ref().and_then(|o| o.phone_name.clone());
+            let device = st.onboarding.as_ref().map(|o| o.device_name.clone()).unwrap_or_else(|| "ThingOS".into());
+            let wallpaper = apps::wallpaper_label(st.wallpaper.as_deref());
+            let rows = apps::settings_rows(&apps::SettingsInfo {
+                phone: phone.as_deref(),
+                phone_connected: st.bluetooth_connected,
+                device_name: &device,
+                network: st.network,
+                brightness: st.brightness_pct,
+                wallpaper: &wallpaper,
+                spotify: &st.spotify,
+                ram_used_mb: st.ram_used_mb,
+                ram_total_mb: st.ram_total_mb,
+                version: if st.os_version.is_empty() { env!("CARGO_PKG_VERSION") } else { &st.os_version },
+                slot: &st.active_slot,
+            });
+            let ui_rows: Vec<UiSettingRow> = rows
+                .iter()
+                .map(|r| UiSettingRow {
+                    icon: shared(r.icon),
+                    title: shared(r.title),
+                    value: shared(&r.value),
+                    kind: r.kind,
+                    pct: r.pct,
+                    detail: shared(&r.detail),
+                    action_label: shared(&r.action_label),
+                })
+                .collect();
+            let content_h = ui_rows.len() as f32 * 58.0;
+            data.set_s_rows(ModelRc::new(VecModel::from(ui_rows)));
+            data.set_s_adjusting(nav.adjusting);
+            data.set_s_scroll(apps::scroll_for(nav.focus as f32 * 58.0, 54.0, content_h, 372.0));
+            match &st.spotify.link_url {
+                Some(url) => {
+                    data.set_s_qr_visible(true);
+                    if let Some(img) = qr_cached(&LINK_QR, url) {
+                        data.set_s_qr(img);
+                    }
+                    data.set_s_qr_title(shared("Connect Spotify"));
+                    data.set_s_qr_url(shared(url));
+                    data.set_s_qr_hint(shared(
+                        "Scan with your phone's camera (it must be tethered to the Car Thing) and log in. Press Back to cancel.",
+                    ));
+                }
+                None => data.set_s_qr_visible(false),
+            }
+        }
+        apps::Screen::Assistant => {
+            data.set_a_phase(apps::voice_phase_id(st.voice.phase));
+            data.set_a_level(st.voice.level);
+            data.set_a_message(shared(st.voice.message.as_deref().unwrap_or("")));
+            data.set_a_phone(shared(st.onboarding.as_ref().and_then(|o| o.phone_name.as_deref()).unwrap_or("")));
+        }
+    }
+}
+
 /// Top bar network indicator: (icon id, label, link is up).
 fn network_badge(link: NetworkLink) -> (&'static str, &'static str, bool) {
     match link {
@@ -325,6 +556,8 @@ fn sync_ui(ui: &SuperbirdShell, st: &HomescreenState) {
     ui.set_voice_level(st.voice.level);
     ui.set_voice_message(SharedString::from(st.voice.message.as_deref().unwrap_or("")));
 
+    sync_apps(ui, st);
+
     ui.set_edit_mode(st.edit_mode);
     ui.set_picker_open(st.picker_open);
     ui.set_active_page(st.active_page as i32);
@@ -384,6 +617,70 @@ fn dispatch_action(
             ui.set_toast_text(SharedString::from(format!("Action: {action}")));
         }
     }
+}
+
+/// Carries out what an app screen asked for (see `apps::Effect`), then refreshes the UI.
+/// Never called with `state` borrowed: several effects run UI callbacks that borrow it.
+fn apply_app_effect(
+    ui: &SuperbirdShell,
+    state: &Rc<RefCell<HomescreenState>>,
+    ipc_tx: &UnboundedSender<ShellCommand>,
+    volume_scrub: &Rc<RefCell<bool>>,
+    effect: apps::Effect,
+) {
+    use apps::Effect;
+    match effect {
+        Effect::None => {}
+        Effect::Send(cmd) => {
+            let _ = ipc_tx.send(cmd);
+        }
+        Effect::Volume(delta) => {
+            ui.invoke_adjust_volume(delta);
+            // On Now Playing the dial stays on volume, so its click keeps meaning play/pause.
+            *volume_scrub.borrow_mut() = false;
+        }
+        Effect::SetVolume(pct) => {
+            let pct = pct.clamp(0, 100) as u8;
+            state.borrow_mut().media.volume_pct = pct;
+            let _ = ipc_tx.send(ShellCommand::SetVolume { pct });
+        }
+        Effect::SetBrightness(pct) => ui.invoke_set_brightness(pct),
+        Effect::Toast(message) => ui.set_toast_text(SharedString::from(message)),
+        Effect::NextWallpaper => ui.invoke_next_wallpaper(),
+        Effect::FreeRam => ui.invoke_free_ram(),
+        Effect::ConfirmSetup => ui.set_setup_confirm_visible(true),
+        Effect::VoiceToggle => ui.invoke_voice_toggle(),
+        Effect::Open(screen) => state.borrow_mut().nav.open(screen),
+    }
+    sync_ui(ui, &state.borrow());
+}
+
+/// Opens a native app screen over the home screen (closing other overlays).
+fn open_screen(
+    ui_weak: &slint::Weak<SuperbirdShell>,
+    state: &Rc<RefCell<HomescreenState>>,
+    ipc_tx: &UnboundedSender<ShellCommand>,
+    screen: apps::Screen,
+) {
+    let Some(ui) = ui_weak.upgrade() else { return };
+    ui.set_cc_open(false);
+    ui.set_library_open(false);
+    ui.set_standby_open(false);
+    {
+        let mut st = state.borrow_mut();
+        st.edit_mode = false;
+        st.picker_open = false;
+        st.moving_instance_id = None;
+        st.nav.open(screen);
+        if screen == apps::Screen::Weather || screen == apps::Screen::Calendar {
+            // Fresh data when the screen opens (the daemon rate-limits nothing here: it is
+            // a single fetch, and it is skipped while offline).
+            if st.weather.is_none() || screen == apps::Screen::Calendar {
+                let _ = ipc_tx.send(ShellCommand::RefreshToday);
+            }
+        }
+    }
+    sync_ui(&ui, &state.borrow());
 }
 
 /// Whether desktop keyboard shortcuts simulate the hardware controls.
@@ -491,6 +788,17 @@ fn main() -> Result<()> {
                             match ev {
                                 DaemonEvent::MediaUpdated(media) => {
                                     st.media = media;
+                                    st.media_at = Some(std::time::Instant::now());
+                                    changed = true;
+                                }
+                                DaemonEvent::SpotifyUpdated(link) => {
+                                    st.spotify = link;
+                                    changed = true;
+                                }
+                                DaemonEvent::SpotifyDevices { devices } => {
+                                    st.nav.devices_loading = false;
+                                    st.nav.device_focus = devices.iter().position(|d| d.is_active).unwrap_or(0) as i32;
+                                    st.spotify_devices = devices;
                                     changed = true;
                                 }
                                 DaemonEvent::SystemStatus(sys) => {
@@ -506,6 +814,11 @@ fn main() -> Result<()> {
                                     st.bluetooth_connected = sys.bluetooth_connected;
                                     st.active_app_id = sys.active_app_id;
                                     st.app_frozen = sys.app_frozen;
+                                    st.os_version = sys.os_version;
+                                    // A web app came to the front: the native screen steps aside.
+                                    if st.active_app_id.is_some() && !st.app_frozen {
+                                        st.nav.close();
+                                    }
                                     changed = true;
                                 }
                                 DaemonEvent::WeatherUpdated { weather, note } => {
@@ -532,8 +845,14 @@ fn main() -> Result<()> {
                                     ui.set_standby_open(false);
                                     ui.set_setup_confirm_visible(true);
                                 }
-                                DaemonEvent::AgendaUpdated { next } => {
+                                DaemonEvent::AgendaUpdated { next, upcoming, note } => {
                                     st.next_event = next;
+                                    st.upcoming = upcoming;
+                                    st.agenda_note = note;
+                                    let max = (st.upcoming.len() as i32 - 1).max(0);
+                                    if st.nav.screen == Some(apps::Screen::Calendar) && st.nav.focus > max {
+                                        st.nav.focus = max;
+                                    }
                                     changed = true;
                                 }
                                 DaemonEvent::WidgetUpdated(snap) => {
@@ -752,9 +1071,19 @@ fn main() -> Result<()> {
         let state = state.clone();
         let ipc_tx = ipc_tx.clone();
         ui.on_launch_library_app(move |idx| {
-            let st = state.borrow();
-            let tiles = dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen);
+            let tiles = {
+                let st = state.borrow();
+                dock::library_tiles(&st.apps, st.active_app_id, st.app_frozen)
+            };
             if let Some(tile) = tiles.get(idx.max(0) as usize) {
+                if let Some(screen) = apps::Screen::for_app(tile.app_id) {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_library_open(false);
+                    }
+                    open_screen(&ui_weak, &state, &ipc_tx, screen);
+                    return;
+                }
+                state.borrow_mut().nav.close();
                 info!(app_id = %tile.app_id, "Launching app from App Library");
                 let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id: tile.app_id });
                 if let Some(ui) = ui_weak.upgrade() {
@@ -946,6 +1275,12 @@ fn main() -> Result<()> {
             if ui.get_clock_text() != text.as_str() {
                 ui.set_clock_text(SharedString::from(text));
                 sync_ui(&ui, &state.borrow());
+            } else {
+                // Keep the Now Playing progress bar moving between media reports.
+                let st = state.borrow();
+                if st.nav.screen == Some(apps::Screen::NowPlaying) && st.media.is_playing {
+                    sync_apps(&ui, &st);
+                }
             }
         });
     }
@@ -1250,6 +1585,18 @@ fn main() -> Result<()> {
                     return;
                 }
 
+                // A native app screen is open: the dial belongs to it.
+                if state.borrow().nav.screen.is_some() {
+                    let effect = {
+                        let mut st = state.borrow_mut();
+                        let counts = app_counts(&st);
+                        let brightness = st.brightness_pct;
+                        apps::on_dial(&mut st.nav, delta, brightness, counts)
+                    };
+                    apply_app_effect(&ui, &state, &ipc_tx, &volume_scrub, effect);
+                    return;
+                }
+
                 let mut st = state.borrow_mut();
 
                 // App Library open -> move through the app grid
@@ -1338,6 +1685,15 @@ fn main() -> Result<()> {
                     ui.invoke_cc_activate(ui.get_cc_focus());
                     return;
                 }
+                if state.borrow().nav.screen.is_some() {
+                    let effect = {
+                        let mut st = state.borrow_mut();
+                        let st = &mut *st;
+                        apps::on_click(&mut st.nav, &st.spotify, &st.spotify_devices)
+                    };
+                    apply_app_effect(&ui, &state, &ipc_tx, &volume_scrub, effect);
+                    return;
+                }
                 if ui.get_library_open() {
                     ui.invoke_launch_library_app(ui.get_library_focus_index());
                     return;
@@ -1396,6 +1752,8 @@ fn main() -> Result<()> {
         let ui_weak = ui.as_weak();
         let state = state.clone();
         let idle_ticks = idle_ticks.clone();
+        let ipc_tx = ipc_tx.clone();
+        let volume_scrub = volume_scrub.clone();
         ui.on_back_pressed(move || {
             *idle_ticks.borrow_mut() = 0;
             if let Some(ui) = ui_weak.upgrade() {
@@ -1409,6 +1767,15 @@ fn main() -> Result<()> {
                     } else {
                         ui.set_cc_open(false);
                     }
+                    return;
+                }
+                if state.borrow().nav.screen.is_some() {
+                    let effect = {
+                        let mut st = state.borrow_mut();
+                        let st = &mut *st;
+                        apps::on_back(&mut st.nav, &st.spotify)
+                    };
+                    apply_app_effect(&ui, &state, &ipc_tx, &volume_scrub, effect);
                     return;
                 }
                 if ui.get_library_open() {
@@ -1440,11 +1807,19 @@ fn main() -> Result<()> {
         let state = state.clone();
         let ipc_tx = ipc_tx.clone();
         ui.on_launch_dock_app(move |idx| {
-            let st = state.borrow();
-            let slots = dock::dock_slots(&st.apps, st.active_app_id, st.app_frozen);
+            let slots = {
+                let st = state.borrow();
+                dock::dock_slots(&st.apps, st.active_app_id, st.app_frozen)
+            };
             let Some(slot) = slots.get(idx as usize) else { return };
             match slot.app_id {
+                Some(app_id) if apps::Screen::for_app(app_id).is_some() => {
+                    let screen = apps::Screen::for_app(app_id).expect("checked");
+                    info!(dock_slot = idx, ?screen, "Opening native app screen");
+                    open_screen(&ui_weak, &state, &ipc_tx, screen);
+                }
                 Some(app_id) => {
+                    state.borrow_mut().nav.close();
                     info!(dock_slot = idx, %app_id, "Launching dock app via superbirdd IPC");
                     let _ = ipc_tx.send(ShellCommand::LaunchApp { app_id });
                 }
@@ -1464,6 +1839,57 @@ fn main() -> Result<()> {
         ui.on_voice_toggle(move || {
             let busy = matches!(state.borrow().voice.phase, VoicePhase::Connecting | VoicePhase::Listening);
             let _ = ipc_tx.send(if busy { ShellCommand::VoiceStop } else { ShellCommand::VoiceStart });
+        });
+    }
+
+    // Touch actions on the native app screens (`AppData.act` in ui/apps.slint).
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let ipc_tx = ipc_tx.clone();
+        let volume_scrub = volume_scrub.clone();
+        ui.global::<AppData>().on_act(move |name, arg| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            use apps::Effect;
+            if name == "back" {
+                ui.invoke_back_pressed();
+                return;
+            }
+            let effect = {
+                let mut st = state.borrow_mut();
+                let st = &mut *st;
+                match name.as_str() {
+                    "play" => Effect::Send(ShellCommand::MediaTogglePlay),
+                    "prev" => Effect::Send(ShellCommand::MediaPrev),
+                    "next" => Effect::Send(ShellCommand::MediaNext),
+                    "devices" => apps::toggle_devices(&mut st.nav, &st.spotify),
+                    "transfer" => {
+                        st.nav.device_focus = arg;
+                        apps::on_click(&mut st.nav, &st.spotify, &st.spotify_devices)
+                    }
+                    "volume" => Effect::SetVolume(arg),
+                    "focus" => {
+                        st.nav.focus = arg;
+                        Effect::None
+                    }
+                    "row" => {
+                        st.nav.focus = arg;
+                        if arg != apps::ROW_BRIGHTNESS {
+                            st.nav.adjusting = false;
+                        }
+                        apps::settings_activate(&mut st.nav, arg, &st.spotify)
+                    }
+                    // Slider tap: arg = pct * 100 + row.
+                    "slider" => {
+                        let (pct, row) = (arg / 100, arg % 100);
+                        st.nav.focus = row;
+                        if row == apps::ROW_BRIGHTNESS { Effect::SetBrightness(pct.clamp(10, 100)) } else { Effect::None }
+                    }
+                    "voice" => Effect::VoiceToggle,
+                    _ => Effect::None,
+                }
+            };
+            apply_app_effect(&ui, &state, &ipc_tx, &volume_scrub, effect);
         });
     }
 

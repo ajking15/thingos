@@ -6,6 +6,7 @@ pub mod widget_tree;
 pub use app_manifest::{AppManifest, AppRuntimeKind, ConfigField, ConfigFieldType, Permission, WidgetDecl};
 pub use input::{HardwareButton, InputEvent, PressKind};
 pub use ipc::{
+    DayForecast, HourForecast, SpotifyDeviceInfo, SpotifyLinkState,
     AgendaItem, CastItem, CastMediaKind, CastState, DaemonEvent, MediaState, NetworkLink, OnboardingState, OnboardingStep, ShellCommand, SystemStatus, VoicePhase, VoiceState, WeatherState,
     WidgetSnapshot,
 };

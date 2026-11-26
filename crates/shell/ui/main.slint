@@ -79,199 +79,10 @@ export struct UiMoveSlot {
     is_current: bool,
 }
 
-global Theme {
-    pure public function resolve-color(id: int) -> color {
-        if (id == 1) { return #ffffff99; }
-        if (id == 2) { return #38bdf8; }
-        if (id == 3) { return #fbbf24; }
-        if (id == 4) { return #34d399; }
-        if (id == 5) { return #fb7185; }
-        return #ffffff;
-    }
-
-    pure public function toggle-tint(id: int) -> color {
-        if (id == 3) { return #f59e0b44; }
-        if (id == 4) { return #10b98144; }
-        if (id == 5) { return #f43f5e44; }
-        return #38bdf844;
-    }
-}
-
-// Pixel constants kept in sync with crates/shell/src/grid.rs.
-global Grid {
-    out property <length> origin-x: 24px;
-    out property <length> origin-y: 56px;
-    out property <length> cell-w: 112px;
-    out property <length> cell-h: 138px;
-    out property <length> gap-x: 16px;
-    out property <length> gap-y: 14px;
-    out property <length> card-pad: 16px;
-
-    pure public function cell-x(col: int) -> length {
-        origin-x + col * (cell-w + gap-x)
-    }
-
-    pure public function cell-y(row: int) -> length {
-        origin-y + row * (cell-h + gap-y)
-    }
-
-    pure public function span-w(cols: int) -> length {
-        cols * cell-w + max(cols - 1, 0) * gap-x
-    }
-
-    pure public function span-h(rows: int) -> length {
-        rows * cell-h + max(rows - 1, 0) * gap-y
-    }
-}
-
-// Monochrome SVG icon tinted with `tint`. Ids must stay in sync with ICON_IDS in
-// crates/shell/src/tree_layout.rs (a unit test checks this).
-component SbIcon inherits Image {
-    in property <string> name;
-    in property <color> tint: #ffffff;
-    colorize: tint;
-    image-fit: contain;
-    source: name == "bluetooth" ? @image-url("icons/bluetooth.svg")
-        : name == "bulb" ? @image-url("icons/bulb.svg")
-        : name == "calendar" ? @image-url("icons/calendar.svg")
-        : name == "cast" ? @image-url("icons/cast.svg")
-        : name == "check" ? @image-url("icons/check.svg")
-        : name == "clock" ? @image-url("icons/clock.svg")
-        : name == "close" ? @image-url("icons/close.svg")
-        : name == "cloud" ? @image-url("icons/cloud.svg")
-        : name == "cloud-sun" ? @image-url("icons/cloud-sun.svg")
-        : name == "fan" ? @image-url("icons/fan.svg")
-        : name == "globe" ? @image-url("icons/globe.svg")
-        : name == "grid" ? @image-url("icons/grid.svg")
-        : name == "heart" ? @image-url("icons/heart.svg")
-        : name == "home" ? @image-url("icons/home.svg")
-        : name == "lock" ? @image-url("icons/lock.svg")
-        : name == "mic" ? @image-url("icons/mic.svg")
-        : name == "minus" ? @image-url("icons/minus.svg")
-        : name == "move" ? @image-url("icons/move.svg")
-        : name == "music" ? @image-url("icons/music.svg")
-        : name == "next" ? @image-url("icons/next.svg")
-        : name == "pause" ? @image-url("icons/pause.svg")
-        : name == "play" ? @image-url("icons/play.svg")
-        : name == "plus" ? @image-url("icons/plus.svg")
-        : name == "power" ? @image-url("icons/power.svg")
-        : name == "prev" ? @image-url("icons/prev.svg")
-        : name == "rain" ? @image-url("icons/rain.svg")
-        : name == "resize" ? @image-url("icons/resize.svg")
-        : name == "settings" ? @image-url("icons/settings.svg")
-        : name == "snow" ? @image-url("icons/snow.svg")
-        : name == "star" ? @image-url("icons/star.svg")
-        : name == "sun" ? @image-url("icons/sun.svg")
-        : name == "thermometer" ? @image-url("icons/thermometer.svg")
-        : name == "unlock" ? @image-url("icons/unlock.svg")
-        : name == "usb" ? @image-url("icons/usb.svg")
-        : name == "volume" ? @image-url("icons/volume.svg")
-        : name == "volume-off" ? @image-url("icons/volume-off.svg")
-        : name == "wifi" ? @image-url("icons/wifi.svg")
-        : @image-url("icons/dot.svg");
-}
-
-// Current wallpaper and its frosted copy, set from Rust (crates/shell/src/wallpaper.rs).
-// Two layers (a/b) crossfade when the wallpaper changes.
-export global Backdrop {
-    in-out property <image> image-a;
-    in-out property <image> image-b;
-    in-out property <image> frosted-a;
-    in-out property <image> frosted-b;
-    in-out property <bool> show-b: false;
-}
-
-// Frosted-glass fill: draws the slice of the blurred wallpaper that sits behind this
-// element (via absolute-position), then a tint. Cheap stand-in for a live backdrop blur.
-// Place it as the first child, inset 1px so the parent's border stays visible.
-component GlassFill inherits Rectangle {
-    in property <color> tint: #161b2673;
-    // Square layer matching any overlay that covers this element's surroundings (e.g. the
-    // dim behind the Control Center), so the fill's square corners blend in.
-    in property <color> under: transparent;
-    // Region of the 200x120 frosted image (1/4 of the 800x480 screen) behind this element.
-    property <int> src-x: clamp(floor(root.absolute-position.x / 4px), 0, 199);
-    property <int> src-y: clamp(floor(root.absolute-position.y / 4px), 0, 119);
-    property <int> src-w: clamp(ceil(root.width / 4px), 1, 200 - src-x);
-    property <int> src-h: clamp(ceil(root.height / 4px), 1, 120 - src-y);
-    // No `clip`: the images are sized exactly to this element, so nothing overflows, and a
-    // rounded clip would make the renderer draw every glass element through an offscreen
-    // layer. The tint carries the corner radius; the frosted copy has the scrim baked in,
-    // so its square corners match the wallpaper around them.
-
-    Image {
-        width: root.width;
-        height: root.height;
-        source: Backdrop.frosted-a;
-        source-clip-x: root.src-x;
-        source-clip-y: root.src-y;
-        source-clip-width: root.src-w;
-        source-clip-height: root.src-h;
-        image-fit: fill;
-    }
-    Image {
-        width: root.width;
-        height: root.height;
-        source: Backdrop.frosted-b;
-        source-clip-x: root.src-x;
-        source-clip-y: root.src-y;
-        source-clip-width: root.src-w;
-        source-clip-height: root.src-h;
-        image-fit: fill;
-        opacity: Backdrop.show-b ? 1.0 : 0.0;
-        animate opacity { duration: 1100ms; easing: ease-in-out; }
-    }
-    Rectangle {
-        width: root.width;
-        height: root.height;
-        background: root.under;
-    }
-    Rectangle {
-        width: root.width;
-        height: root.height;
-        border-radius: root.border-radius;
-        background: root.tint;
-        animate background { duration: 150ms; easing: ease-out; }
-    }
-}
-
-component GlassCard inherits Rectangle {
-    in property <bool> focused: false;
-    in property <bool> edit_mode: false;
-    in property <bool> is_moving: false;
-
-    border-radius: 22px;
-    background: transparent;
-    drop-shadow-blur: focused ? 24px : 14px;
-    drop-shadow-offset-y: focused ? 10px : 6px;
-    drop-shadow-color: #00000059;
-
-    animate x { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate width { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate height { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-
-    GlassFill {
-        width: root.width;
-        height: root.height;
-        border-radius: root.border-radius;
-        tint: is_moving ? #1e293bd9 : focused ? #2a3244a6 : #161b2673;
-    }
-
-    @children
-
-    // Border drawn above the content so the glass fill never covers it.
-    Rectangle {
-        width: root.width;
-        height: root.height;
-        border-radius: root.border-radius;
-        background: transparent;
-        border-width: is_moving ? 2.5px : focused ? 3px : edit_mode ? 1.5px : 1px;
-        border-color: is_moving ? #38bdf8 : focused ? #ffffffeb : edit_mode ? #38bdf888 : #ffffff29;
-        animate border-color { duration: 150ms; easing: ease-out; }
-        animate border-width { duration: 150ms; easing: ease-out; }
-    }
-}
+import { Theme, Grid, SbIcon, Backdrop, GlassFill, GlassCard } from "common.slint";
+export { Backdrop } from "common.slint";
+import { AppScreen, AppData, UiHour, UiDay, UiAgendaRow, UiDevice, UiSettingRow } from "apps.slint";
+export { AppData, UiHour, UiDay, UiAgendaRow, UiDevice, UiSettingRow }
 
 component WidgetTreeView inherits Rectangle {
     in property <string> instance_id;
@@ -584,6 +395,9 @@ export component SuperbirdShell inherits Window {
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
         key-pressed(event) => {
+            if (!root.dev_keys) {
+                return reject;
+            }
             if (root.setup_confirm_visible) {
                 if (event.text == Key.Return) { root.setup_confirm_answer(true); return accept; }
                 if (event.text == Key.Escape) { root.setup_confirm_answer(false); return accept; }
@@ -594,8 +408,6 @@ export component SuperbirdShell inherits Window {
                 if (root.onboarding_passkey != "" && event.text == Key.Escape) { root.onboarding_answer(false); return accept; }
                 if (event.text == "k" || event.text == "K") { root.onboarding_skip(); return accept; }
                 return accept;
-            if (!root.dev_keys) {
-                return reject;
             }
             if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
                 root.dial_spin(1);
@@ -1486,6 +1298,10 @@ export component SuperbirdShell inherits Window {
         }
     }
 
+    // Native app screens (Now Playing, Weather, Calendar, Settings, Assistant) cover the
+    // home screen; the Control Center, voice pill, HUD and toasts still draw above them.
+    if AppData.screen != 0: AppScreen {}
+
     // Top-Right Control Center. The dial moves `cc_focus` between rows; clicking a slider
     // row toggles `cc_adjusting` (the dial then scrubs it), clicking a button runs it.
     Rectangle {
@@ -2061,7 +1877,7 @@ export component SuperbirdShell inherits Window {
     }
 
     // Voice assistant pill: state, live mic level, how to stop
-    if root.voice_phase != 0: Rectangle {
+    if root.voice_phase != 0 && AppData.screen != 5: Rectangle {
         x: (800px - self.width) / 2;
         y: 54px;
         width: 420px;

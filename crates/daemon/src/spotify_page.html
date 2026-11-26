@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Connect Spotify · ThingOS</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --card: rgba(30, 41, 59, 0.72);
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #f8fafc;
+    --muted: rgba(248, 250, 252, 0.66);
+    --accent: #1db954;
+    --err: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background: radial-gradient(circle at 20% 10%, #14532d 0%, transparent 55%),
+      radial-gradient(circle at 90% 90%, #0e7490 0%, transparent 55%), var(--bg);
+    padding: max(24px, env(safe-area-inset-top)) 16px 40px;
+  }
+  main { max-width: 440px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 8px 0 4px; letter-spacing: -0.02em; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  input {
+    width: 100%;
+    font: inherit;
+    color: var(--text);
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .hint code { font-size: 12px; word-break: break-all; }
+  .row + .row { margin-top: 14px; }
+  button.primary {
+    width: 100%;
+    font: inherit;
+    font-weight: 700;
+    padding: 14px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #04140a;
+    margin-top: 6px;
+  }
+  button.primary:disabled { opacity: 0.6; }
+  .msg { margin-top: 12px; font-size: 14px; min-height: 1.4em; }
+  .msg.err { color: var(--err); }
+  .hidden { display: none; }
+  ol { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+  ol li + li { margin-top: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connect Spotify</h1>
+  <p class="lead">Album art, Spotify Connect devices and playback control on your Car Thing. Without it,
+    Now Playing still works over Bluetooth.</p>
+
+  <div class="card" id="expired" hidden>
+    <p style="margin:0">This link has expired. On the Car Thing, open <b>Settings → Spotify</b> and scan the new code.</p>
+  </div>
+
+  <form id="form" class="hidden">
+    <div class="card" id="setupCard">
+      <div class="row">
+        <label for="cid">Spotify client ID</label>
+        <input id="cid" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="32" placeholder="32 letters and numbers" />
+        <div class="hint" id="cidHint">One-time setup:</div>
+        <ol id="steps">
+          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and create an app (Web API).</li>
+          <li>Add the redirect URI below to the app, then copy its Client ID here.</li>
+        </ol>
+      </div>
+      <div class="row">
+        <label for="redir">Redirect URI</label>
+        <input id="redir" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://you.github.io/thingos/spotify-callback/" />
+        <div class="hint">The HTTPS relay page that sends you back to the Car Thing
+          (<code>docs/spotify-callback/</code> in the ThingOS repo; host it on GitHub Pages).</div>
+      </div>
+    </div>
+
+    <button class="primary" id="go" type="submit">Log in with Spotify</button>
+    <div class="msg" id="msg" role="status"></div>
+  </form>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const code = new URLSearchParams(location.search).get("code") || "";
+
+  async function load() {
+    const resp = await fetch(`/api/spotify/link?code=${encodeURIComponent(code)}`);
+    if (!resp.ok) {
+      $("expired").hidden = false;
+      return;
+    }
+    const info = await resp.json();
+    $("redir").value = info.redirect_uri || "";
+    if (info.configured) {
+      $("cid").placeholder = "Saved (leave empty to keep it)";
+      $("cidHint").textContent = "Already set. Enter a new one only to switch apps.";
+      $("steps").classList.add("hidden");
+    }
+    $("form").classList.remove("hidden");
+  }
+
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const msg = $("msg");
+    msg.className = "msg";
+    msg.textContent = "Saving…";
+    $("go").disabled = true;
+    try {
+      const resp = await fetch("/api/spotify/link", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, client_id: $("cid").value.trim(), redirect_uri: $("redir").value.trim() }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(body.error || `Couldn't save (${resp.status})`);
+      msg.textContent = "Opening Spotify…";
+      location.href = body.login_url;
+    } catch (err) {
+      msg.className = "msg err";
+      msg.textContent = err.message;
+      $("go").disabled = false;
+    }
+  };
+
+  load().catch(() => ($("expired").hidden = false));
+</script>
+</body>
+</html>

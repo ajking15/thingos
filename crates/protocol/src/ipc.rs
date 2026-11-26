@@ -59,6 +59,9 @@ pub struct SystemStatus {
     pub active_slot: String,
     pub active_app_id: Option<Uuid>,
     pub app_frozen: bool,
+    /// OS version string, e.g. "0.1.0".
+    #[serde(default)]
+    pub os_version: String,
 }
 
 /// Current conditions for the configured city (Weather app config), from Open-Meteo.
@@ -75,6 +78,72 @@ pub struct WeatherState {
     pub condition: String,
     /// Bundled icon id for the condition (see the shell's icon set).
     pub icon: String,
+    #[serde(default)]
+    pub feels_like: i32,
+    /// Relative humidity, percent.
+    #[serde(default)]
+    pub humidity: u8,
+    /// Wind speed, rounded, in mph (unit F) or km/h (unit C).
+    #[serde(default)]
+    pub wind: i32,
+    /// Chance of precipitation today, percent.
+    #[serde(default)]
+    pub precip_pct: u8,
+    /// Next hours, starting with the current one (up to 12).
+    #[serde(default)]
+    pub hourly: Vec<HourForecast>,
+    /// Today first, then the following days (up to 7).
+    #[serde(default)]
+    pub daily: Vec<DayForecast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HourForecast {
+    /// "Now", "3 PM", ...
+    pub label: String,
+    pub temp: i32,
+    pub icon: String,
+    #[serde(default)]
+    pub precip_pct: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DayForecast {
+    /// "Today", "Thu", ...
+    pub label: String,
+    pub high: i32,
+    pub low: i32,
+    pub icon: String,
+    pub condition: String,
+    #[serde(default)]
+    pub precip_pct: u8,
+}
+
+/// Spotify Web API link for album art, Connect devices and control beyond Bluetooth.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifyLinkState {
+    /// A Spotify client ID is configured (env or the phone link page).
+    pub configured: bool,
+    /// Logged in (tokens stored).
+    pub authenticated: bool,
+    /// Device Spotify is currently playing on, from the Web API.
+    #[serde(default)]
+    pub active_device: Option<String>,
+    /// While linking: URL for the QR code the phone scans (includes a one-time code).
+    #[serde(default)]
+    pub link_url: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// A Spotify Connect device (phone, speaker, computer) playback can move to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifyDeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// Spotify's device type, e.g. "Smartphone", "Speaker", "Computer".
+    pub kind: String,
+    pub is_active: bool,
 }
 
 /// First-boot setup. The Car Thing has no keyboard and no Wi-Fi, so the phone provides both:
@@ -133,11 +202,17 @@ pub struct VoiceState {
 /// One entry of the Calendar app's agenda for today.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgendaItem {
-    /// As entered, e.g. "2:00 PM".
+    /// As entered, e.g. "2:00 PM" ("All day" for all-day events).
     pub time: String,
     pub title: String,
     #[serde(default)]
     pub location: String,
+    /// Day heading for the agenda list: "Today", "Tomorrow", "Fri, Nov 27". Empty = today.
+    #[serde(default)]
+    pub day: String,
+    /// "45m", "1h 30m"; empty when unknown or all day.
+    #[serde(default)]
+    pub duration: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,8 +268,19 @@ pub enum DaemonEvent {
         #[serde(default)]
         note: Option<String>,
     },
-    /// Next agenda item today from the Calendar app (`None` when nothing is left today).
-    AgendaUpdated { next: Option<AgendaItem> },
+    /// Next agenda item today (`None` when nothing is left today), plus what is coming up
+    /// over the next week for the Calendar screen. `note` explains an empty or stale list.
+    AgendaUpdated {
+        next: Option<AgendaItem>,
+        #[serde(default)]
+        upcoming: Vec<AgendaItem>,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// Spotify Web API link status (sent on connect and whenever it changes).
+    SpotifyUpdated(SpotifyLinkState),
+    /// Answer to `SpotifyListDevices`.
+    SpotifyDevices { devices: Vec<SpotifyDeviceInfo> },
     /// First-boot setup progress; `step == Done` once complete.
     OnboardingUpdated(OnboardingState),
     /// Voice assistant session progress and mic level (~10 Hz while listening).
@@ -249,6 +335,17 @@ pub enum ShellCommand {
     /// Push-to-talk: start / stop passing the device mic to the phone's voice assistant.
     VoiceStart,
     VoiceStop,
+    /// Make the device discoverable so a new phone can pair (Settings).
+    BluetoothDiscoverable { seconds: u32 },
+    /// Start linking Spotify: the daemon answers with a `SpotifyUpdated` carrying `link_url`.
+    SpotifyLinkStart,
+    /// Stop showing the link QR code (the one-time code is discarded).
+    SpotifyLinkCancel,
+    SpotifyLogout,
+    SpotifyListDevices,
+    SpotifyTransfer { device_id: String },
+    /// Re-fetch weather and the calendar feed now.
+    RefreshToday,
 }
 
 fn default_true() -> bool {

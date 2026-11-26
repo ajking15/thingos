@@ -96,6 +96,11 @@ fn primary_ipv4() -> Option<IpAddr> {
 /// Setup page URL for the QR code. `SUPERBIRD_SETUP_HOST` overrides the host (e.g. for USB,
 /// where `thingos.local` works); otherwise the device's outbound IPv4, else its mDNS name.
 pub fn setup_url(code: &str, port: u16) -> String {
+    page_url("setup", code, port)
+}
+
+/// `http://<device>:<port>/<page>?code=<code>`, reachable from the phone (see `setup_url`).
+pub fn page_url(page: &str, code: &str, port: u16) -> String {
     let host = std::env::var("SUPERBIRD_SETUP_HOST")
         .ok()
         .filter(|h| !h.trim().is_empty())
@@ -104,7 +109,7 @@ pub fn setup_url(code: &str, port: u16) -> String {
             let name = std::env::var("SUPERBIRD_HOSTNAME").unwrap_or_else(|_| "thingos".into());
             format!("{name}.local")
         });
-    format!("http://{host}:{port}/setup?code={code}")
+    format!("http://{host}:{port}/{page}?code={code}")
 }
 
 /// IANA zone name check ("America/Chicago", "Etc/GMT+5", "UTC") before it reaches `timedatectl`.
