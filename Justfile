@@ -49,8 +49,9 @@ image-setup:
     docker volume create carthing-yocto
     @echo "Created case-sensitive Docker volume carthing-yocto for bitbake."
 
-# Build full Yocto image (prod) via Docker kas container (no kas-container install needed)
-image-build target="thingos-prod-image":
+# Build full Yocto image (prod) via Docker kas container (no kas-container install needed).
+# The image installs the cross-compiled daemon + shell and fails if they are missing.
+image-build target="thingos-prod-image": build-device build-apps
     docker run --rm -u root -e USER_ID=1000 -e GROUP_ID=1000 -v "{{justfile_directory()}}:/repo" -v carthing-yocto:/work -w /work -e KAS_WORK_DIR=/work ghcr.io/siemens/kas/kas:4.7 kas build /repo/image/kas/thingos.yml --target {{target}}
 
 # Flash built image over Amlogic mask-rom USB (1b8e:c003 — hold buttons 1+4)
