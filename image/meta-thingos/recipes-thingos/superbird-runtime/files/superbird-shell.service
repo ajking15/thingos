@@ -13,6 +13,8 @@ Environment=WAYLAND_DISPLAY=wayland-0
 Environment=MESA_LOADER_DRIVER_OVERRIDE=panfrost
 Environment=SLINT_BACKEND=winit-femtovg
 Environment=SLINT_FULLSCREEN=1
+# Hardware input comes only from superbirdd over IPC (see 62-thingos-input.rules).
+Environment=SUPERBIRD_DEV_KEYS=0
 Environment=SUPERBIRD_ADDR=127.0.0.1:8891
 Environment=SUPERBIRD_STATE_FILE=/var/lib/thingos/homescreen.json
 ExecStartPre=/bin/mkdir -p /var/lib/thingos

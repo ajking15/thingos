@@ -7,20 +7,27 @@ header:
 repos:
   yocto-superbird:
     url: https://github.com/JoeyEamigh/yocto-superbird.git
-    commit: main
+    branch: main
+    # Pinned so every build fetches identical sources (and hits the same sstate).
+    # base.yml pins all of the upstream layers it includes. Bump deliberately:
+    # update this SHA, run a full image build, then commit.
+    commit: a3b941e17ad3fc06ed5b297f2400468d34ec6dad
     layers:
       meta-superbird:
   meta-thingos:
     path: /repo/image/meta-thingos
 
 machine: superbird
-distro: superbird
+# ThingOS distro (meta-thingos/conf/distro/thingos.conf) requires meta-superbird's
+# `superbird` distro and adds ThingOS overrides on top.
+distro: thingos
 target: thingos-prod-image
 
 local_conf_header:
   thingos: |
     SUPERBIRD_MONOREPO_DIR ?= "/repo"
-    SUPERBIRD_HOSTNAME = "thingos"
-    SUPERBIRD_MDNS_SERVICE_NAME = "ThingOS"
-    SUPERBIRD_USB_GADGET_NAME = "ThingOS"
-    SUPERBIRD_USB_GADGET_PRODUCT = "ThingOS"
+    # yocto-superbird's base.yml enables SSH with an empty root password and serial root
+    # autologin for every image. ThingOS production images must not ship that; the dev
+    # image opts back in through its own IMAGE_FEATURES. kas emits local_conf_header
+    # entries sorted by key, so this ("thingos") lands after base.yml's ("base").
+    EXTRA_IMAGE_FEATURES = ""
