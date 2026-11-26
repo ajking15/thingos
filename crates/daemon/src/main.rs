@@ -1,4 +1,5 @@
 mod auth;
+mod calendar;
 mod cgroup;
 mod hardware;
 mod input;

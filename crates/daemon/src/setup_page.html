@@ -130,6 +130,15 @@
       </div>
     </div>
 
+    <div class="card">
+      <div class="row">
+        <label for="cal">Calendar link</label>
+        <input id="cal" name="calendar_url" type="url" inputmode="url" placeholder="https://… or webcal://… (.ics)" autocapitalize="off" spellcheck="false" />
+        <div class="hint">Optional. Shows your week on the Car Thing. Google Calendar: Settings → your calendar →
+          “Secret address in iCal format”. iPhone: Calendar → tap a calendar's ⓘ → Public Calendar → Share Link.</div>
+      </div>
+    </div>
+
     <button class="primary" id="submit" type="submit">Finish setup</button>
     <div class="msg" id="msg" role="status"></div>
   </form>
@@ -188,6 +197,7 @@
           timezone: $("tz").value,
           city: $("city").value.trim(),
           units,
+          calendar_url: $("cal").value.trim(),
         }),
       });
       const body = await resp.json().catch(() => ({}));

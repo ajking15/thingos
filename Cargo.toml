@@ -35,6 +35,7 @@ tokio-tungstenite = "0.26"
 url = "2.5"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # QR codes for the onboarding screen (Project Nayuki reference implementation, MIT, no deps).
 libc = "0.2"
 qrcodegen = "1.8"

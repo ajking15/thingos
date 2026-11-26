@@ -3,23 +3,36 @@
   "name": "Weather",
   "version": "0.1.0",
   "icon": "assets/icon.png",
-  "description": "Live conditions and 5-day forecast for ThingOS",
-  "app": {
-    "entry": "app/index.html",
-    "runtime": "web"
-  },
+  "description": "Live conditions widget for ThingOS (the full Weather screen is built into the shell)",
   "widgets": [
     {
       "id": "weather-now",
       "title": "Current Weather",
       "entry": "widgets/weather.mjs",
-      "sizes": ["2x1", "3x1", "3x2"],
+      "sizes": [
+        "2x1",
+        "3x1",
+        "3x2"
+      ],
       "refresh_seconds": 600
     }
   ],
-  "permissions": ["net.proxy", "kv"],
+  "permissions": [
+    "net.proxy",
+    "kv"
+  ],
   "config": [
-    { "key": "city", "label": "City Name", "type": "string", "required": false },
-    { "key": "units", "label": "Units (F or C)", "type": "string", "required": false }
+    {
+      "key": "city",
+      "label": "City Name",
+      "type": "string",
+      "required": false
+    },
+    {
+      "key": "units",
+      "label": "Units (F or C)",
+      "type": "string",
+      "required": false
+    }
   ]
 }

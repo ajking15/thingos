@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use superbird_protocol::{
-    AgendaItem, AppManifest, MediaState, NetworkLink, OnboardingState, VoicePhase, VoiceState, WeatherState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
+    AgendaItem, AppManifest, MediaState, NetworkLink, OnboardingState, SpotifyDeviceInfo, SpotifyLinkState, VoicePhase, VoiceState,
+    WeatherState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
     WidgetTextStyle,
 };
 use uuid::Uuid;
@@ -107,6 +108,17 @@ pub struct HomescreenState {
     pub weather: Option<WeatherState>,
     pub weather_note: Option<String>,
     pub next_event: Option<AgendaItem>,
+    /// Coming week for the Calendar screen, and why it may be empty.
+    pub upcoming: Vec<AgendaItem>,
+    pub agenda_note: Option<String>,
+    /// Spotify Web API link (Settings, Now Playing devices).
+    pub spotify: SpotifyLinkState,
+    pub spotify_devices: Vec<SpotifyDeviceInfo>,
+    /// When `media` was last reported (to advance the progress bar between reports).
+    pub media_at: Option<std::time::Instant>,
+    pub os_version: String,
+    /// Open native app screen (`crate::apps`).
+    pub nav: crate::apps::Nav,
     /// Persisted wallpaper choice (`wallpaper::Wallpaper::key`).
     pub wallpaper: Option<String>,
     /// First-boot phone setup, as reported by superbirdd (`None` until connected).
@@ -162,6 +174,13 @@ impl HomescreenState {
             weather: None,
             weather_note: Some("Connecting to ThingOS…".into()),
             next_event: None,
+            upcoming: Vec::new(),
+            agenda_note: None,
+            spotify: SpotifyLinkState::default(),
+            spotify_devices: Vec::new(),
+            media_at: None,
+            os_version: String::new(),
+            nav: crate::apps::Nav::default(),
             wallpaper,
             onboarding: None,
             voice: VoiceState {

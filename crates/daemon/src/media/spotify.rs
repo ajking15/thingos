@@ -4,6 +4,15 @@
 //! with Authorization Code + PKCE (no client secret required). Persists refresh tokens locally so
 //! the Car Thing stays signed in across reboots, polls playback state, and executes playback +
 //! Spotify Connect device-transfer commands.
+//!
+//! **Logging in from a device without a keyboard.** Spotify only accepts HTTPS (or loopback)
+//! redirect URIs, and the phone can't reach the Car Thing's loopback. So the device shows a QR
+//! code (Settings → Spotify) that opens `/spotify?code=…` on the phone over the tether. That
+//! page takes the Spotify client ID (once) and starts the login with
+//! `redirect_uri` = an HTTPS relay page the owner hosts (`docs/spotify-callback/index.html`,
+//! e.g. on GitHub Pages). The OAuth `state` carries the device's address
+//! (`<nonce>.<base64url(origin)>`), and the relay forwards `code` + `state` to
+//! `<origin>/api/spotify/callback`, where the PKCE verifier stays on the device.
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,16 +40,24 @@ pub const SPOTIFY_API_BASE: &str = "https://api.spotify.com/v1";
 pub const SPOTIFY_SCOPES: &str =
     "user-read-playback-state user-modify-playback-state user-read-currently-playing";
 
+/// How long a Spotify link QR code stays valid.
+pub const LINK_TTL: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Debug, Clone)]
 pub struct SpotifyConfig {
+    /// Defaults; the phone link page can override both (saved in `settings_file`).
     pub client_id: Option<String>,
     pub redirect_uri: String,
     pub token_file: PathBuf,
+    pub settings_file: PathBuf,
     pub poll_interval: Duration,
 }
 
 impl SpotifyConfig {
-    pub fn from_env(app_base_url: &str) -> Self {
+    /// `state_dir` holds the token and settings files (/var/lib/thingos on device, ./data in
+    /// host dev); `public_port` is superbirdd's public port, for the loopback redirect URI
+    /// that works when the browser runs on the same machine (host dev).
+    pub fn from_env(state_dir: &Path, public_port: u16) -> Self {
         let client_id = std::env::var("SPOTIFY_CLIENT_ID")
             .ok()
             .map(|s| s.trim().to_string())
@@ -48,16 +65,49 @@ impl SpotifyConfig {
         let redirect_uri = std::env::var("SPOTIFY_REDIRECT_URI")
             .ok()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{app_base_url}/api/spotify/callback"));
+            .unwrap_or_else(|| format!("http://127.0.0.1:{public_port}/api/spotify/callback"));
         let token_file = std::env::var("SUPERBIRD_SPOTIFY_TOKEN_FILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("./data/spotify-tokens.json"));
+            .unwrap_or_else(|_| state_dir.join("spotify-tokens.json"));
+        let settings_file = token_file.with_file_name("spotify-settings.json");
         Self {
             client_id,
             redirect_uri,
             token_file,
+            settings_file,
             poll_interval: Duration::from_secs(3),
         }
+    }
+}
+
+/// Client ID and redirect URI entered on the phone link page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct SavedSettings {
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    redirect_uri: Option<String>,
+}
+
+/// A Spotify client ID is 32 hex characters.
+pub fn valid_client_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Redirect URIs Spotify accepts: HTTPS, or HTTP on a loopback address.
+pub fn valid_redirect_uri(uri: &str) -> bool {
+    match Url::parse(uri) {
+        Ok(u) if u.scheme() == "https" => u.host_str().is_some(),
+        Ok(u) if u.scheme() == "http" => matches!(u.host_str(), Some("127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
+/// OAuth `state` carrying the device origin the relay should forward to.
+pub fn encode_state(nonce: &str, origin: Option<&str>) -> String {
+    match origin {
+        Some(o) => format!("{nonce}.{}", URL_SAFE_NO_PAD.encode(o.as_bytes())),
+        None => nonce.to_string(),
     }
 }
 
@@ -93,6 +143,8 @@ pub struct SpotifyStatus {
     pub active_device: Option<String>,
     pub redirect_uri: String,
     pub last_error: Option<String>,
+    /// QR target while a link is in progress.
+    pub link_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +245,10 @@ impl SpotifyPlaybackResponse {
 }
 
 struct Inner {
+    client_id: Option<String>,
+    redirect_uri: String,
+    /// One-time code for the phone link page, with its URL and creation time.
+    link: Option<(String, String, std::time::Instant)>,
     tokens: Option<SpotifyTokens>,
     pending_pkce: HashMap<String, String>,
     active_device: Option<String>,
@@ -212,6 +268,15 @@ impl SpotifyBridge {
         if loaded.is_some() {
             info!(path = %config.token_file.display(), "Loaded persisted Spotify Web API tokens");
         }
+        let saved: SavedSettings = fs::read_to_string(&config.settings_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let client_id = saved.client_id.filter(|c| valid_client_id(c)).or_else(|| config.client_id.clone());
+        let redirect_uri = saved
+            .redirect_uri
+            .filter(|r| valid_redirect_uri(r))
+            .unwrap_or_else(|| config.redirect_uri.clone());
         Arc::new(Self {
             config,
             http: reqwest::Client::builder()
@@ -219,6 +284,9 @@ impl SpotifyBridge {
                 .build()
                 .expect("reqwest client"),
             inner: Mutex::new(Inner {
+                client_id,
+                redirect_uri,
+                link: None,
                 tokens: loaded,
                 pending_pkce: HashMap::new(),
                 active_device: None,
@@ -269,18 +337,86 @@ impl SpotifyBridge {
     }
 
     pub async fn status(&self) -> SpotifyStatus {
-        let g = self.inner.lock().await;
+        let mut g = self.inner.lock().await;
+        if g.link.as_ref().is_some_and(|(_, _, at)| at.elapsed() > LINK_TTL) {
+            g.link = None;
+        }
         SpotifyStatus {
-            configured: self.config.client_id.is_some(),
+            configured: g.client_id.is_some(),
             authenticated: g.tokens.is_some(),
             active_device: g.active_device.clone(),
-            redirect_uri: self.config.redirect_uri.clone(),
+            redirect_uri: g.redirect_uri.clone(),
             last_error: g.last_error.clone(),
+            link_url: g.link.as_ref().map(|(_, url, _)| url.clone()),
         }
     }
 
     pub async fn is_authenticated(&self) -> bool {
-        self.config.client_id.is_some() && self.inner.lock().await.tokens.is_some()
+        let g = self.inner.lock().await;
+        g.client_id.is_some() && g.tokens.is_some()
+    }
+
+    pub async fn client_id(&self) -> Option<String> {
+        self.inner.lock().await.client_id.clone()
+    }
+
+    pub async fn redirect_uri(&self) -> String {
+        self.inner.lock().await.redirect_uri.clone()
+    }
+
+    /// Saves the client ID and/or redirect URI from the phone link page.
+    pub async fn configure(&self, client_id: Option<&str>, redirect_uri: Option<&str>) -> Result<()> {
+        let client_id = client_id.map(str::trim).filter(|c| !c.is_empty());
+        let redirect_uri = redirect_uri.map(str::trim).filter(|r| !r.is_empty());
+        if let Some(c) = client_id {
+            if !valid_client_id(c) {
+                bail!("A Spotify client ID is 32 letters and numbers (from developer.spotify.com).");
+            }
+        }
+        if let Some(r) = redirect_uri {
+            if !valid_redirect_uri(r) {
+                bail!("The redirect URI must start with https:// (Spotify only accepts HTTPS).");
+            }
+        }
+        let mut g = self.inner.lock().await;
+        if let Some(c) = client_id {
+            if g.client_id.as_deref() != Some(c) {
+                // Tokens belong to the old client ID.
+                g.tokens = None;
+                let _ = fs::remove_file(&self.config.token_file);
+            }
+            g.client_id = Some(c.to_string());
+        }
+        if let Some(r) = redirect_uri {
+            g.redirect_uri = r.to_string();
+        }
+        let saved = SavedSettings { client_id: g.client_id.clone(), redirect_uri: Some(g.redirect_uri.clone()) };
+        if let Some(parent) = self.config.settings_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&self.config.settings_file, serde_json::to_string_pretty(&saved)?)?;
+        Ok(())
+    }
+
+    /// Starts a link: a fresh one-time code whose page URL the device shows as a QR code.
+    /// `page_url` builds the URL from the code.
+    pub async fn link_start(&self, page_url: impl FnOnce(&str) -> String) -> String {
+        let code = crate::onboarding::new_code();
+        let url = page_url(&code);
+        self.inner.lock().await.link = Some((code, url.clone(), std::time::Instant::now()));
+        url
+    }
+
+    pub async fn link_cancel(&self) {
+        self.inner.lock().await.link = None;
+    }
+
+    /// Whether `code` is the current, unexpired link code.
+    pub async fn link_code_ok(&self, code: &str) -> bool {
+        let g = self.inner.lock().await;
+        g.link
+            .as_ref()
+            .is_some_and(|(c, _, at)| at.elapsed() <= LINK_TTL && crate::onboarding::code_matches(c, code))
     }
 
     pub async fn has_active_playback(&self) -> bool {
@@ -288,40 +424,37 @@ impl SpotifyBridge {
     }
 
     /// Begins an OAuth 2.0 PKCE login and returns the Spotify authorize URL to open in a browser.
-    pub async fn start_auth(&self) -> Result<String> {
-        let client_id = self
-            .config
-            .client_id
-            .as_deref()
-            .context("SPOTIFY_CLIENT_ID is not set")?;
+    /// `origin` (e.g. `http://192.168.1.20:8891`) is where the HTTPS relay should forward the
+    /// result; `None` when the redirect URI points straight at the device (loopback).
+    pub async fn start_auth(&self, origin: Option<&str>) -> Result<String> {
         let verifier = generate_code_verifier();
         let challenge = code_challenge_s256(&verifier);
-        let state = generate_random_urlsafe(16);
+        let state = encode_state(&generate_random_urlsafe(16), origin);
 
-        {
+        let (client_id, redirect_uri) = {
             let mut g = self.inner.lock().await;
+            let client_id = g.client_id.clone().context("Add your Spotify client ID first")?;
             if g.pending_pkce.len() > 16 {
                 g.pending_pkce.clear();
             }
             g.pending_pkce.insert(state.clone(), verifier);
-        }
+            (client_id, g.redirect_uri.clone())
+        };
 
-        build_authorize_url(client_id, &self.config.redirect_uri, &state, &challenge)
+        build_authorize_url(&client_id, &redirect_uri, &state, &challenge)
     }
 
     /// Exchanges the OAuth callback `code` + `state` for access & refresh tokens.
     pub async fn finish_auth(&self, code: &str, state: &str) -> Result<()> {
-        let client_id = self
-            .config
-            .client_id
-            .as_deref()
-            .context("SPOTIFY_CLIENT_ID is not set")?;
-        let verifier = {
+        let (client_id, redirect_uri, verifier) = {
             let mut g = self.inner.lock().await;
-            g.pending_pkce
+            let verifier = g
+                .pending_pkce
                 .remove(state)
-                .context("invalid or expired OAuth state parameter")?
+                .context("This login link expired. Start again from the Car Thing's Settings.")?;
+            (g.client_id.clone().context("No Spotify client ID")?, g.redirect_uri.clone(), verifier)
         };
+        let client_id = client_id.as_str();
 
         let resp = self
             .http
@@ -329,7 +462,7 @@ impl SpotifyBridge {
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
-                ("redirect_uri", self.config.redirect_uri.as_str()),
+                ("redirect_uri", redirect_uri.as_str()),
                 ("client_id", client_id),
                 ("code_verifier", verifier.as_str()),
             ])
@@ -358,6 +491,7 @@ impl SpotifyBridge {
         let mut g = self.inner.lock().await;
         g.tokens = Some(tokens);
         g.last_error = None;
+        g.link = None;
         info!("Spotify Web API OAuth PKCE authentication complete");
         Ok(())
     }
@@ -377,11 +511,8 @@ impl SpotifyBridge {
     }
 
     async fn valid_access_token(&self) -> Result<String> {
-        let client_id = self
-            .config
-            .client_id
-            .as_deref()
-            .context("SPOTIFY_CLIENT_ID is not set")?;
+        let client_id = self.client_id().await.context("No Spotify client ID")?;
+        let client_id = client_id.as_str();
 
         let (current, needs_refresh) = {
             let g = self.inner.lock().await;
@@ -629,6 +760,53 @@ mod tests {
         assert_eq!(media.artwork_path.as_deref(), Some("https://img/300.jpg"));
         assert_eq!(media.volume_pct, 72);
         assert!(media.is_playing);
+    }
+
+    #[test]
+    fn validates_client_ids_redirects_and_state() {
+        assert!(valid_client_id("0123456789abcdef0123456789ABCDEF"));
+        assert!(!valid_client_id("short"));
+        assert!(valid_redirect_uri("https://me.github.io/thingos/spotify-callback/"));
+        assert!(valid_redirect_uri("http://127.0.0.1:8891/api/spotify/callback"));
+        assert!(!valid_redirect_uri("http://192.168.1.20:8891/api/spotify/callback"), "Spotify rejects plain HTTP");
+        let st = encode_state("abc", Some("http://192.168.44.2:8891"));
+        let (nonce, origin) = st.split_once('.').unwrap();
+        assert_eq!(nonce, "abc");
+        assert_eq!(URL_SAFE_NO_PAD.decode(origin).unwrap(), b"http://192.168.44.2:8891");
+        assert_eq!(encode_state("abc", None), "abc");
+    }
+
+    #[tokio::test]
+    async fn phone_link_flow_saves_settings_and_builds_login() {
+        let dir = std::env::temp_dir().join(format!("spotify-link-{}", uuid::Uuid::now_v7()));
+        let mut cfg = SpotifyConfig::from_env(&dir, 8891);
+        cfg.client_id = None;
+        let bridge = SpotifyBridge::new(cfg.clone());
+        assert!(!bridge.status().await.configured);
+        assert!(bridge.start_auth(None).await.is_err(), "no client ID yet");
+
+        let url = bridge.link_start(|code| format!("http://10.0.0.2:8891/spotify?code={code}")).await;
+        let code = url.rsplit('=').next().unwrap().to_string();
+        assert!(bridge.link_code_ok(&code.to_lowercase()).await);
+        assert!(!bridge.link_code_ok("WRONG1").await);
+        assert_eq!(bridge.status().await.link_url.as_deref(), Some(url.as_str()));
+
+        assert!(bridge.configure(Some("nope"), None).await.is_err());
+        assert!(bridge.configure(None, Some("http://10.0.0.2/cb")).await.is_err());
+        bridge
+            .configure(Some("0123456789abcdef0123456789abcdef"), Some("https://relay.example/cb/"))
+            .await
+            .unwrap();
+        let login = bridge.start_auth(Some("http://10.0.0.2:8891")).await.unwrap();
+        let pairs: HashMap<_, _> = Url::parse(&login).unwrap().query_pairs().into_owned().collect();
+        assert_eq!(pairs["redirect_uri"], "https://relay.example/cb/");
+        assert!(pairs["state"].contains('.'));
+
+        // Settings survive a restart.
+        let again = SpotifyBridge::new(cfg);
+        assert!(again.status().await.configured);
+        assert_eq!(again.redirect_uri().await, "https://relay.example/cb/");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

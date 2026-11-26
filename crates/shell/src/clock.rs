@@ -110,6 +110,8 @@ mod tests {
             time: "2:00 PM".into(),
             title: "Design Review".into(),
             location: String::new(),
+            day: "Today".into(),
+            duration: "30m".into(),
         };
         assert_eq!(date_line(&at(9, 0), Some(&item)), "Wed, Nov 25 · Next: Design Review 2:00 PM");
         assert_eq!(date_line(&at(9, 0), None), "Wed, Nov 25");

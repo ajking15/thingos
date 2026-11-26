@@ -1,0 +1,1226 @@
+// Native first-party app screens (Now Playing, Weather, Calendar, Settings, Assistant).
+// They run inside the shell: no WebView, so they cost almost no RAM, open instantly and
+// work with the dial and buttons. Rust fills `AppData` (crates/shell/src/apps.rs) and
+// handles `AppData.act(name, arg)`.
+
+import { Theme, SbIcon, Backdrop, GlassFill } from "common.slint";
+
+export struct UiHour {
+    label: string,
+    temp: string,
+    icon: string,
+    precip: string,
+}
+
+export struct UiDay {
+    label: string,
+    hi: string,
+    lo: string,
+    icon: string,
+    condition: string,
+    precip: string,
+    // Position of this day's low/high on the week's temperature range, 0..1.
+    lo_pos: float,
+    hi_pos: float,
+}
+
+export struct UiAgendaRow {
+    // true: a day heading ("Today"), false: an event
+    is_header: bool,
+    // index among event rows (for focus), -1 for headers
+    event_index: int,
+    // top of the row in the list
+    y: length,
+    day: string,
+    time: string,
+    title: string,
+    location: string,
+    duration: string,
+}
+
+export struct UiDevice {
+    name: string,
+    icon: string,
+    active: bool,
+}
+
+export struct UiSettingRow {
+    icon: string,
+    title: string,
+    value: string,
+    // 0 info, 1 slider (pct), 2 action (chevron)
+    kind: int,
+    pct: int,
+    // Help text for the side panel
+    detail: string,
+    // Label for the dial click on this row ("Pair", "Adjust", ...)
+    action_label: string,
+}
+
+export global AppData {
+    // 0 none, 1 Now Playing, 2 Weather, 3 Calendar, 4 Settings, 5 Assistant
+    in-out property <int> screen: 0;
+    in-out property <string> clock: "10:42";
+    // Row/item the dial points at (meaning depends on the screen)
+    in-out property <int> focus: 0;
+
+    // Now Playing
+    in-out property <string> np-title: "";
+    in-out property <string> np-artist: "";
+    in-out property <string> np-album: "";
+    in-out property <image> np-art;
+    in-out property <bool> np-has-art: false;
+    in-out property <bool> np-playing: false;
+    in-out property <string> np-pos: "0:00";
+    in-out property <string> np-dur: "0:00";
+    in-out property <float> np-progress: 0;
+    in-out property <int> np-volume: 50;
+    in-out property <string> np-source: "";
+    in-out property <string> np-status: "";
+    in-out property <bool> np-can-devices: false;
+    in-out property <bool> np-devices-open: false;
+    in-out property <bool> np-devices-loading: false;
+    in-out property <[UiDevice]> np-devices: [];
+    in-out property <int> np-device-focus: 0;
+
+    // Weather
+    in-out property <bool> w-has: false;
+    in-out property <string> w-city: "";
+    in-out property <string> w-temp: "";
+    in-out property <string> w-condition: "";
+    in-out property <string> w-icon: "cloud";
+    in-out property <string> w-hilo: "";
+    in-out property <string> w-feels: "";
+    in-out property <string> w-humidity: "";
+    in-out property <string> w-wind: "";
+    in-out property <string> w-precip: "";
+    in-out property <[UiHour]> w-hours: [];
+    in-out property <[UiDay]> w-days: [];
+    in-out property <string> w-note: "";
+
+    // Calendar
+    in-out property <string> c-weekday: "";
+    in-out property <string> c-day: "";
+    in-out property <string> c-month: "";
+    in-out property <string> c-next-title: "";
+    in-out property <string> c-next-time: "";
+    in-out property <[UiAgendaRow]> c-rows: [];
+    in-out property <int> c-event-count: 0;
+    in-out property <length> c-scroll: 0px;
+    in-out property <length> c-content-height: 0px;
+    in-out property <string> c-note: "";
+
+    // Settings
+    in-out property <[UiSettingRow]> s-rows: [];
+    in-out property <bool> s-adjusting: false;
+    in-out property <length> s-scroll: 0px;
+    in-out property <bool> s-qr-visible: false;
+    in-out property <image> s-qr;
+    in-out property <string> s-qr-title: "";
+    in-out property <string> s-qr-url: "";
+    in-out property <string> s-qr-hint: "";
+
+    // Assistant
+    in-out property <int> a-phase: 0; // 0 idle, 1 connecting, 2 listening, 3 error
+    in-out property <float> a-level: 0;
+    in-out property <string> a-message: "";
+    in-out property <string> a-phone: "";
+
+    callback act(string, int);
+}
+
+// Rounded glass panel used by the screens.
+component Panel inherits Rectangle {
+    in property <color> tint: #161b2680;
+    border-radius: 22px;
+    GlassFill {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: parent.border-radius;
+        tint: root.tint;
+        // Matches the screen's scrim so the square fill corners disappear.
+        under: #0a101d99;
+    }
+    @children
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: #ffffff1f;
+        background: transparent;
+    }
+}
+
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 52px;
+    in property <bool> primary: false;
+    in property <bool> active: false;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: primary ? #ffffff : touch.pressed ? #ffffff33 : active ? #38bdf833 : #ffffff14;
+    border-width: primary ? 0 : 1px;
+    border-color: active ? #38bdf8 : #ffffff22;
+    animate background { duration: 120ms; }
+    SbIcon {
+        name: root.icon;
+        width: root.size * (root.primary ? 0.42 : 0.44);
+        height: self.width;
+        tint: root.primary ? #0a101d : #ffffff;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Header inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    x: 0px;
+    y: 0px;
+    width: 800px;
+    height: 64px;
+    background: transparent;
+
+    RoundButton {
+        x: 20px;
+        y: 10px;
+        size: 44px;
+        icon: "chevron-left";
+        clicked => { AppData.act("back", 0); }
+    }
+    Text {
+        x: 78px;
+        y: subtitle == "" ? 18px : 10px;
+        text: root.title;
+        font-size: 22px;
+        font-weight: 700;
+        color: #ffffff;
+    }
+    if root.subtitle != "": Text {
+        x: 78px;
+        y: 36px;
+        text: root.subtitle;
+        font-size: 13px;
+        color: #ffffff99;
+    }
+    Text {
+        x: parent.width - self.width - 28px;
+        y: 20px;
+        text: AppData.clock;
+        font-size: 18px;
+        font-weight: 600;
+        color: #ffffffcc;
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Now Playing
+
+component NowPlayingScreen inherits Rectangle {
+    background: transparent;
+
+    Header {
+        title: "Now Playing";
+        subtitle: AppData.np-source;
+    }
+
+    // Artwork
+    Rectangle {
+        x: 40px;
+        y: 84px;
+        width: 288px;
+        height: 288px;
+        border-radius: 22px;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: #00000080;
+        background: @linear-gradient(135deg, #1db954 0%, #0e7490 100%);
+        clip: true;
+        if !AppData.np-has-art: SbIcon {
+            name: "music";
+            width: 96px;
+            height: 96px;
+            tint: #ffffffcc;
+        }
+        if AppData.np-has-art: Image {
+            width: parent.width;
+            height: parent.height;
+            source: AppData.np-art;
+            image-fit: cover;
+        }
+    }
+
+    // Track info
+    VerticalLayout {
+        x: 360px;
+        y: 92px;
+        width: 400px;
+        height: 150px;
+        spacing: 6px;
+        alignment: start;
+        Text {
+            text: AppData.np-title == "" ? "Nothing playing" : AppData.np-title;
+            font-size: 30px;
+            font-weight: 800;
+            color: #ffffff;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 80px;
+        }
+        Text {
+            text: AppData.np-artist;
+            font-size: 20px;
+            font-weight: 600;
+            color: #ffffffcc;
+            overflow: elide;
+        }
+        Text {
+            text: AppData.np-album != "" ? AppData.np-album : AppData.np-status;
+            font-size: 15px;
+            color: #ffffff80;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+
+    // Progress
+    Rectangle {
+        x: 360px;
+        y: 262px;
+        width: 400px;
+        height: 6px;
+        border-radius: 3px;
+        background: #ffffff26;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(AppData.np-progress, 0, 1);
+            height: parent.height;
+            border-radius: 3px;
+            background: #ffffff;
+            animate width { duration: 900ms; easing: linear; }
+        }
+    }
+    Text {
+        x: 360px;
+        y: 276px;
+        text: AppData.np-pos;
+        font-size: 13px;
+        color: #ffffff99;
+    }
+    Text {
+        x: 760px - self.width;
+        y: 276px;
+        text: AppData.np-dur;
+        font-size: 13px;
+        color: #ffffff99;
+    }
+
+    // Controls
+    RoundButton {
+        x: 392px;
+        y: 314px;
+        size: 56px;
+        icon: "prev";
+        clicked => { AppData.act("prev", 0); }
+    }
+    RoundButton {
+        x: 472px;
+        y: 304px;
+        size: 76px;
+        primary: true;
+        icon: AppData.np-playing ? "pause" : "play";
+        clicked => { AppData.act("play", 0); }
+    }
+    RoundButton {
+        x: 572px;
+        y: 314px;
+        size: 56px;
+        icon: "next";
+        clicked => { AppData.act("next", 0); }
+    }
+    RoundButton {
+        x: 704px;
+        y: 314px;
+        size: 56px;
+        icon: "speaker";
+        active: AppData.np-devices-open;
+        opacity: AppData.np-can-devices ? 1.0 : 0.45;
+        clicked => { AppData.act("devices", 0); }
+    }
+
+    // Volume (the dial turns it)
+    SbIcon {
+        x: 360px;
+        y: 412px;
+        width: 20px;
+        height: 20px;
+        name: AppData.np-volume == 0 ? "volume-off" : "volume";
+        tint: #ffffffb3;
+    }
+    Rectangle {
+        x: 392px;
+        y: 419px;
+        width: 320px;
+        height: 6px;
+        border-radius: 3px;
+        background: #ffffff26;
+        Rectangle {
+            x: 0;
+            width: parent.width * AppData.np-volume / 100;
+            height: parent.height;
+            border-radius: 3px;
+            background: #ffffffcc;
+            animate width { duration: 120ms; }
+        }
+        TouchArea {
+            clicked => {
+                AppData.act("volume", round(self.mouse-x / self.width * 100));
+            }
+        }
+    }
+    Text {
+        x: 724px;
+        y: 412px;
+        text: AppData.np-volume + "%";
+        font-size: 14px;
+        color: #ffffffb3;
+    }
+    Text {
+        x: 40px;
+        y: 392px;
+        width: 288px;
+        horizontal-alignment: center;
+        text: "Turn the dial for volume · click to play or pause";
+        font-size: 12px;
+        color: #ffffff66;
+    }
+
+    // Spotify Connect devices
+    if AppData.np-devices-open: Rectangle {
+        background: #00000066;
+        TouchArea {
+            clicked => { AppData.act("devices", 0); }
+        }
+        Panel {
+            x: 420px;
+            y: 72px;
+            width: 360px;
+            height: 392px;
+            tint: #0f172ae6;
+            Text {
+                x: 20px;
+                y: 16px;
+                text: "Play on";
+                font-size: 20px;
+                font-weight: 700;
+                color: #ffffff;
+            }
+            if AppData.np-devices-loading || AppData.np-devices.length == 0: Text {
+                x: 20px;
+                y: 60px;
+                width: parent.width - 40px;
+                wrap: word-wrap;
+                text: AppData.np-devices-loading ? "Looking for devices…" : "No Spotify devices found. Open Spotify on your phone or speaker.";
+                font-size: 15px;
+                color: #ffffffb3;
+            }
+            for d[i] in AppData.np-devices: Rectangle {
+                x: 12px;
+                y: 56px + i * 56px;
+                width: parent.width - 24px;
+                height: 50px;
+                border-radius: 14px;
+                background: i == AppData.np-device-focus ? #ffffff26 : transparent;
+                border-width: i == AppData.np-device-focus ? 2px : 0;
+                border-color: #ffffffcc;
+                SbIcon {
+                    x: 14px;
+                    width: 22px;
+                    height: 22px;
+                    name: d.icon;
+                    tint: d.active ? #1db954 : #ffffff;
+                }
+                Text {
+                    x: 50px;
+                    width: parent.width - 100px;
+                    vertical-alignment: center;
+                    height: parent.height;
+                    text: d.name;
+                    font-size: 16px;
+                    font-weight: d.active ? 700 : 500;
+                    color: d.active ? #1db954 : #ffffff;
+                    overflow: elide;
+                }
+                if d.active: SbIcon {
+                    x: parent.width - 36px;
+                    width: 20px;
+                    height: 20px;
+                    name: "check";
+                    tint: #1db954;
+                }
+                TouchArea {
+                    clicked => { AppData.act("transfer", i); }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Weather
+
+component Stat inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> value;
+    height: 48px;
+    border-radius: 14px;
+    background: #ffffff10;
+    SbIcon {
+        x: 10px;
+        width: 18px;
+        height: 18px;
+        name: root.icon;
+        tint: #ffffffb3;
+    }
+    Text {
+        x: 36px;
+        y: 7px;
+        text: root.label;
+        font-size: 11px;
+        color: #ffffff80;
+    }
+    Text {
+        x: 36px;
+        y: 22px;
+        text: root.value;
+        font-size: 15px;
+        font-weight: 700;
+        color: #ffffff;
+    }
+}
+
+component WeatherScreen inherits Rectangle {
+    background: transparent;
+
+    Header {
+        title: "Weather";
+        subtitle: AppData.w-city;
+    }
+
+    if !AppData.w-has: VerticalLayout {
+        x: 120px;
+        y: 150px;
+        width: 560px;
+        spacing: 14px;
+        alignment: start;
+        SbIcon {
+            height: 72px;
+            name: "cloud-sun";
+            tint: #ffffffcc;
+        }
+        Text {
+            horizontal-alignment: center;
+            text: AppData.w-note == "" ? "Loading the forecast…" : AppData.w-note;
+            font-size: 20px;
+            font-weight: 600;
+            color: #ffffff;
+            wrap: word-wrap;
+        }
+        Text {
+            horizontal-alignment: center;
+            text: "Set your city on your phone: Settings → Set up phone again. Weather needs the phone's internet (Bluetooth tethering).";
+            font-size: 14px;
+            color: #ffffff99;
+            wrap: word-wrap;
+        }
+    }
+
+    if AppData.w-has: Panel {
+        x: 24px;
+        y: 72px;
+        width: 300px;
+        height: 388px;
+        SbIcon {
+            x: 22px;
+            y: 22px;
+            width: 56px;
+            height: 56px;
+            name: AppData.w-icon;
+            tint: #fde68a;
+        }
+        Text {
+            x: 20px;
+            y: 84px;
+            text: AppData.w-temp;
+            font-size: 84px;
+            font-weight: 300;
+            color: #ffffff;
+        }
+        Text {
+            x: 22px;
+            y: 186px;
+            text: AppData.w-condition;
+            font-size: 20px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+        Text {
+            x: 22px;
+            y: 214px;
+            text: AppData.w-hilo + "  ·  " + AppData.w-feels;
+            font-size: 14px;
+            color: #ffffffb3;
+        }
+        Stat {
+            x: 16px;
+            y: 256px;
+            width: 128px;
+            icon: "drop";
+            label: "Humidity";
+            value: AppData.w-humidity;
+        }
+        Stat {
+            x: 156px;
+            y: 256px;
+            width: 128px;
+            icon: "wind";
+            label: "Wind";
+            value: AppData.w-wind;
+        }
+        Stat {
+            x: 16px;
+            y: 316px;
+            width: 268px;
+            icon: "rain";
+            label: "Chance of rain today";
+            value: AppData.w-precip;
+        }
+    }
+
+    // Next hours
+    if AppData.w-has: Panel {
+        x: 336px;
+        y: 72px;
+        width: 440px;
+        height: 132px;
+        Flickable {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            content-width: max(self.width, AppData.w-hours.length * 70px);
+            for h[i] in AppData.w-hours: VerticalLayout {
+                x: i * 70px;
+                y: 14px;
+                width: 70px;
+                height: 104px;
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    horizontal-alignment: center;
+                    text: h.label;
+                    font-size: 13px;
+                    font-weight: i == 0 ? 700 : 500;
+                    color: i == 0 ? #ffffff : #ffffffb3;
+                }
+                SbIcon {
+                    height: 28px;
+                    name: h.icon;
+                    tint: #ffffff;
+                }
+                Text {
+                    horizontal-alignment: center;
+                    text: h.temp;
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #ffffff;
+                }
+                Text {
+                    horizontal-alignment: center;
+                    text: h.precip;
+                    font-size: 11px;
+                    color: #7dd3fc;
+                }
+            }
+        }
+    }
+
+    // Week
+    if AppData.w-has: Panel {
+        x: 336px;
+        y: 214px;
+        width: 440px;
+        height: 246px;
+        for d[i] in AppData.w-days: Rectangle {
+            x: 8px;
+            y: 8px + i * 33px;
+            width: parent.width - 16px;
+            height: 32px;
+            border-radius: 10px;
+            background: i == AppData.focus ? #ffffff1f : transparent;
+            Text {
+                x: 12px;
+                width: 64px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: d.label;
+                font-size: 15px;
+                font-weight: 600;
+                color: #ffffff;
+            }
+            SbIcon {
+                x: 80px;
+                width: 20px;
+                height: 20px;
+                name: d.icon;
+                tint: #ffffff;
+            }
+            Text {
+                x: 108px;
+                width: 40px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: d.precip;
+                font-size: 12px;
+                color: #7dd3fc;
+            }
+            Text {
+                x: 150px;
+                width: 40px;
+                height: parent.height;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                text: d.lo;
+                font-size: 15px;
+                color: #ffffff99;
+            }
+            Rectangle {
+                x: 200px;
+                width: 150px;
+                height: 6px;
+                border-radius: 3px;
+                background: #ffffff1a;
+                Rectangle {
+                    x: parent.width * d.lo-pos;
+                    width: max(6px, parent.width * (d.hi-pos - d.lo-pos));
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: @linear-gradient(90deg, #7dd3fc 0%, #fbbf24 100%);
+                }
+            }
+            Text {
+                x: 360px;
+                width: 40px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: d.hi;
+                font-size: 15px;
+                font-weight: 700;
+                color: #ffffff;
+            }
+            TouchArea {
+                clicked => { AppData.act("focus", i); }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Calendar
+
+component CalendarScreen inherits Rectangle {
+    background: transparent;
+
+    Header {
+        title: "Calendar";
+    }
+
+    Panel {
+        x: 24px;
+        y: 72px;
+        width: 236px;
+        height: 388px;
+        Text {
+            x: 22px;
+            y: 22px;
+            text: AppData.c-weekday;
+            font-size: 18px;
+            font-weight: 700;
+            color: #fb7185;
+        }
+        Text {
+            x: 20px;
+            y: 44px;
+            text: AppData.c-day;
+            font-size: 88px;
+            font-weight: 300;
+            color: #ffffff;
+        }
+        Text {
+            x: 22px;
+            y: 152px;
+            text: AppData.c-month;
+            font-size: 18px;
+            color: #ffffffb3;
+        }
+        Rectangle {
+            x: 16px;
+            y: 204px;
+            width: parent.width - 32px;
+            height: 168px;
+            border-radius: 16px;
+            background: #ffffff10;
+            Text {
+                x: 14px;
+                y: 14px;
+                text: "UP NEXT";
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 1px;
+                color: #ffffff80;
+            }
+            Text {
+                x: 14px;
+                y: 36px;
+                width: parent.width - 28px;
+                text: AppData.c-next-title == "" ? "Nothing else today" : AppData.c-next-title;
+                font-size: 18px;
+                font-weight: 700;
+                color: #ffffff;
+                wrap: word-wrap;
+                overflow: elide;
+                height: 70px;
+            }
+            Text {
+                x: 14px;
+                y: 120px;
+                text: AppData.c-next-time;
+                font-size: 15px;
+                color: #38bdf8;
+            }
+        }
+    }
+
+    Panel {
+        x: 272px;
+        y: 72px;
+        width: 504px;
+        height: 388px;
+        clip: true;
+
+        if AppData.c-rows.length == 0: VerticalLayout {
+            x: 32px;
+            y: 120px;
+            width: parent.width - 64px;
+            spacing: 10px;
+            alignment: start;
+            SbIcon {
+                height: 48px;
+                name: "calendar";
+                tint: #ffffffb3;
+            }
+            Text {
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                text: AppData.c-note == "" ? "Nothing on your calendar this week" : AppData.c-note;
+                font-size: 17px;
+                font-weight: 600;
+                color: #ffffff;
+            }
+        }
+
+        Flickable {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - (AppData.c-note != "" && AppData.c-rows.length > 0 ? 44px : 16px);
+            content-height: max(self.height, AppData.c-content-height);
+            content-y: -AppData.c-scroll;
+            animate content-y { duration: 160ms; easing: ease-out; }
+            for r[i] in AppData.c-rows: Rectangle {
+                y: r.y;
+                width: parent.width;
+                height: r.is-header ? 34px : 64px;
+                if r.is-header: Text {
+                    x: 10px;
+                    y: 8px;
+                    text: r.day;
+                    font-size: 13px;
+                    font-weight: 800;
+                    letter-spacing: 0.5px;
+                    color: #38bdf8;
+                }
+                if !r.is-header: Rectangle {
+                    border-radius: 14px;
+                    background: r.event-index == AppData.focus ? #ffffff26 : #ffffff0d;
+                    border-width: r.event-index == AppData.focus ? 2px : 0;
+                    border-color: #ffffffcc;
+                    Rectangle {
+                        x: 10px;
+                        y: 12px;
+                        width: 4px;
+                        height: parent.height - 24px;
+                        border-radius: 2px;
+                        background: r.time == "All day" ? #fbbf24 : #38bdf8;
+                    }
+                    Text {
+                        x: 24px;
+                        y: 10px;
+                        width: 100px;
+                        text: r.time;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: #ffffff;
+                    }
+                    Text {
+                        x: 24px;
+                        y: 32px;
+                        width: 100px;
+                        text: r.duration;
+                        font-size: 12px;
+                        color: #ffffff80;
+                    }
+                    Text {
+                        x: 128px;
+                        y: r.location == "" ? 20px : 10px;
+                        width: parent.width - 140px;
+                        text: r.title;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: #ffffff;
+                        overflow: elide;
+                    }
+                    if r.location != "": Text {
+                        x: 128px;
+                        y: 34px;
+                        width: parent.width - 140px;
+                        text: r.location;
+                        font-size: 13px;
+                        color: #ffffff99;
+                        overflow: elide;
+                    }
+                    TouchArea {
+                        clicked => { AppData.act("focus", r.event-index); }
+                    }
+                }
+            }
+        }
+
+        if AppData.c-note != "" && AppData.c-rows.length > 0: Text {
+            x: 18px;
+            y: parent.height - 30px;
+            width: parent.width - 36px;
+            text: AppData.c-note;
+            font-size: 12px;
+            color: #ffffff80;
+            overflow: elide;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Settings
+
+component SettingsScreen inherits Rectangle {
+    background: transparent;
+
+    Header {
+        title: "Settings";
+    }
+
+    Panel {
+        x: 24px;
+        y: 72px;
+        width: 452px;
+        height: 388px;
+        clip: true;
+        Flickable {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            content-height: max(self.height, AppData.s-rows.length * 58px);
+            content-y: -AppData.s-scroll;
+            animate content-y { duration: 160ms; easing: ease-out; }
+            for row[i] in AppData.s-rows: Rectangle {
+                y: i * 58px;
+                width: parent.width;
+                height: 54px;
+                border-radius: 14px;
+                background: i == AppData.focus ? (AppData.s-adjusting ? #38bdf833 : #ffffff26) : transparent;
+                border-width: i == AppData.focus ? 2px : 0;
+                border-color: AppData.s-adjusting && i == AppData.focus ? #38bdf8 : #ffffffcc;
+                Rectangle {
+                    x: 10px;
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: #ffffff1a;
+                    SbIcon {
+                        width: 20px;
+                        height: 20px;
+                        name: row.icon;
+                        tint: #ffffff;
+                    }
+                }
+                Text {
+                    x: 56px;
+                    width: 150px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: row.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: #ffffff;
+                }
+                if row.kind != 1: Text {
+                    x: 200px;
+                    width: parent.width - 200px - (row.kind == 2 ? 34px : 14px);
+                    height: parent.height;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    text: row.value;
+                    font-size: 14px;
+                    color: #ffffffb3;
+                    overflow: elide;
+                }
+                if row.kind == 2: SbIcon {
+                    x: parent.width - 28px;
+                    width: 16px;
+                    height: 16px;
+                    name: "chevron-left";
+                    rotation-angle: 180deg;
+                    tint: #ffffff66;
+                }
+                if row.kind == 1: Rectangle {
+                    x: 200px;
+                    width: parent.width - 270px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #ffffff26;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * row.pct / 100;
+                        height: parent.height;
+                        border-radius: 3px;
+                        background: #ffffff;
+                        animate width { duration: 120ms; }
+                    }
+                    TouchArea {
+                        height: 30px;
+                        clicked => { AppData.act("slider", round(self.mouse-x / self.width * 100) * 100 + i); }
+                    }
+                }
+                if row.kind == 1: Text {
+                    x: parent.width - 60px;
+                    width: 48px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    text: row.pct + "%";
+                    font-size: 14px;
+                    color: #ffffffb3;
+                }
+                TouchArea {
+                    x: 0;
+                    width: row.kind == 1 ? 200px : parent.width;
+                    clicked => { AppData.act("row", i); }
+                }
+            }
+        }
+    }
+
+    // Side panel: help for the focused row, or a QR code while linking.
+    Panel {
+        x: 488px;
+        y: 72px;
+        width: 288px;
+        height: 388px;
+        if !AppData.s-qr-visible && AppData.focus >= 0 && AppData.focus < AppData.s-rows.length: VerticalLayout {
+            x: 20px;
+            y: 22px;
+            width: parent.width - 40px;
+            height: parent.height - 44px;
+            spacing: 10px;
+            alignment: start;
+            Text {
+                text: AppData.s-rows[AppData.focus].title;
+                font-size: 20px;
+                font-weight: 700;
+                color: #ffffff;
+            }
+            Text {
+                text: AppData.s-rows[AppData.focus].detail;
+                font-size: 14px;
+                color: #ffffffb3;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            if AppData.s-rows[AppData.focus].action-label != "": Text {
+                text: (AppData.s-adjusting ? "Turn the dial · click when done" : "Click the dial: " + AppData.s-rows[AppData.focus].action-label);
+                font-size: 13px;
+                font-weight: 600;
+                color: #38bdf8;
+                wrap: word-wrap;
+            }
+        }
+        if AppData.s-qr-visible: Rectangle {
+            Text {
+                x: 20px;
+                y: 18px;
+                width: parent.width - 40px;
+                text: AppData.s-qr-title;
+                font-size: 18px;
+                font-weight: 700;
+                color: #ffffff;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                x: (parent.width - 188px) / 2;
+                y: 64px;
+                width: 188px;
+                height: 188px;
+                border-radius: 14px;
+                background: #ffffff;
+                Image {
+                    width: 176px;
+                    height: 176px;
+                    source: AppData.s-qr;
+                    image-rendering: pixelated;
+                }
+            }
+            Text {
+                x: 20px;
+                y: 264px;
+                width: parent.width - 40px;
+                text: AppData.s-qr-hint;
+                font-size: 13px;
+                color: #ffffffb3;
+                wrap: word-wrap;
+            }
+            Text {
+                x: 20px;
+                y: 340px;
+                width: parent.width - 40px;
+                text: AppData.s-qr-url;
+                font-size: 11px;
+                color: #ffffff66;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Assistant
+
+component AssistantScreen inherits Rectangle {
+    background: transparent;
+
+    Header {
+        title: "Assistant";
+        subtitle: AppData.a-phone == "" ? "No phone paired" : "Through " + AppData.a-phone;
+    }
+
+    property <bool> busy: AppData.a-phase == 1 || AppData.a-phase == 2;
+
+    // Level rings
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 220px - self.height / 2;
+        width: AppData.a-phase == 2 ? 200px + AppData.a-level * 120px : 180px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: AppData.a-phase == 3 ? #fb718522 : #38bdf81f;
+        animate width { duration: 90ms; }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 220px - self.height / 2;
+        width: 164px;
+        height: 164px;
+        border-radius: 82px;
+        background: AppData.a-phase == 3
+            ? @linear-gradient(135deg, #fb7185 0%, #be123c 100%)
+            : root.busy ? @linear-gradient(135deg, #38bdf8 0%, #6366f1 100%)
+            : @linear-gradient(135deg, #334155 0%, #1e293b 100%);
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000080;
+        border-width: 1px;
+        border-color: #ffffff33;
+        SbIcon {
+            width: 64px;
+            height: 64px;
+            name: "mic";
+            tint: #ffffff;
+        }
+        TouchArea {
+            clicked => { AppData.act("voice", 0); }
+        }
+    }
+
+    Text {
+        x: 80px;
+        y: 330px;
+        width: parent.width - 160px;
+        horizontal-alignment: center;
+        text: AppData.a-phase == 1 ? "Connecting to your phone…"
+            : AppData.a-phase == 2 ? "Listening… speak now"
+            : AppData.a-phase == 3 ? (AppData.a-message == "" ? "Something went wrong" : AppData.a-message)
+            : "Click the dial to talk to Siri or Google Assistant";
+        font-size: 20px;
+        font-weight: 700;
+        color: #ffffff;
+        wrap: word-wrap;
+    }
+    Text {
+        x: 80px;
+        y: 392px;
+        width: parent.width - 160px;
+        horizontal-alignment: center;
+        text: root.busy
+            ? "Answers play on your phone (the Car Thing has no speaker). Click again or press Back to stop."
+            : "Your voice goes to your phone's assistant over Bluetooth. Long-press the dial from anywhere to start.";
+        font-size: 13px;
+        color: #ffffff99;
+        wrap: word-wrap;
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+
+export component AppScreen inherits Rectangle {
+    width: 800px;
+    height: 480px;
+    background: #0a101d;
+
+    // Blurred wallpaper with a dark scrim, so content reads on any photo.
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: Backdrop.frosted-a;
+        image-fit: fill;
+    }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: Backdrop.frosted-b;
+        image-fit: fill;
+        opacity: Backdrop.show-b ? 1.0 : 0.0;
+    }
+    Rectangle {
+        background: #0a101d99;
+    }
+    // Swallow touches so the home screen underneath never reacts.
+    TouchArea {}
+
+    if AppData.screen == 1: NowPlayingScreen {}
+    if AppData.screen == 2: WeatherScreen {}
+    if AppData.screen == 3: CalendarScreen {}
+    if AppData.screen == 4: SettingsScreen {}
+    if AppData.screen == 5: AssistantScreen {}
+}

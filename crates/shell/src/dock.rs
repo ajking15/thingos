@@ -1,6 +1,10 @@
 //! The 5-slot dock. Slots are pinned to first-party apps (matching top buttons 1–4 plus
 //! Settings). Both the rendered icons and the launch handler use [`dock_slots`], so what
 //! the user sees is always what launches.
+//!
+//! Spotify, Weather, Calendar, Settings and Assistant are native shell screens
+//! (`crate::apps`), so they are always available; Home (Home Assistant) is a web app and
+//! appears only when installed.
 
 use superbird_protocol::AppManifest;
 use uuid::Uuid;
@@ -30,14 +34,18 @@ pub fn dock_slots(apps: &[AppManifest], active_app_id: Option<Uuid>, app_frozen:
     PINNED
         .iter()
         .map(|&(raw_id, fallback_name, icon, bg, fg)| {
-            let installed = Uuid::parse_str(raw_id)
-                .ok()
-                .and_then(|id| apps.iter().find(|a| a.id == id));
-            let app_id = installed.map(|a| a.id);
+            let id = Uuid::parse_str(raw_id).ok();
+            let native = id.and_then(crate::apps::Screen::for_app).is_some();
+            let installed = id.and_then(|id| apps.iter().find(|a| a.id == id));
+            let app_id = if native { id } else { installed.map(|a| a.id) };
             let is_active = app_id.is_some() && app_id == active_app_id;
             DockSlot {
                 app_id,
-                name: installed.map_or_else(|| fallback_name.to_string(), |a| a.name.clone()),
+                name: if native {
+                    fallback_name.to_string()
+                } else {
+                    installed.map_or_else(|| fallback_name.to_string(), |a| a.name.clone())
+                },
                 icon,
                 bg,
                 fg,
@@ -65,12 +73,26 @@ pub struct LibraryTile {
     pub running: bool,
 }
 
-/// Every installed app that has a full-screen entry, alphabetically. Pinned first-party
-/// apps keep their dock look; others get their initial on a stable colour.
+/// The native screens plus every installed app that has a full-screen entry,
+/// alphabetically. Pinned first-party apps keep their dock look; others get their initial
+/// on a stable colour.
 pub fn library_tiles(apps: &[AppManifest], active_app_id: Option<Uuid>, app_frozen: bool) -> Vec<LibraryTile> {
+    let native = crate::apps::Screen::ALL.iter().map(|s| {
+        let (bg, fg) = s.colors();
+        LibraryTile {
+            app_id: s.app_id(),
+            name: s.name().to_string(),
+            icon: s.icon(),
+            letter: String::new(),
+            bg,
+            fg,
+            frozen: false,
+            running: false,
+        }
+    });
     let mut tiles: Vec<LibraryTile> = apps
         .iter()
-        .filter(|a| a.app.is_some())
+        .filter(|a| a.app.is_some() && crate::apps::Screen::for_app(a.id).is_none())
         .map(|a| {
             let pinned = PINNED
                 .iter()
@@ -92,6 +114,7 @@ pub fn library_tiles(apps: &[AppManifest], active_app_id: Option<Uuid>, app_froz
             }
         })
         .collect();
+    tiles.extend(native);
     tiles.sort_by_key(|t| t.name.to_lowercase());
     tiles
 }
@@ -124,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn native_slots_work_without_an_installed_bundle() {
+        let slots = dock_slots(&[], None, false);
+        let names: Vec<_> = slots.iter().map(|s| (s.name.as_str(), s.app_id.is_some())).collect();
+        assert_eq!(
+            names,
+            [("Spotify", true), ("Home", false), ("Weather", true), ("Calendar", true), ("Settings", true)]
+        );
+    }
+
+    #[test]
     fn active_app_is_marked_frozen_or_running() {
         let spotify = app("019a4f12-8b3c-7000-8000-000000000010", "Spotify");
         let id = spotify.id;
@@ -153,9 +186,14 @@ mod tests {
         ];
         let tiles = library_tiles(&apps, None, false);
         let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["pomodoro", "Spotify"], "widget-only apps are excluded");
-        assert_eq!(tiles[0].icon, "", "third-party app uses its initial");
-        assert_eq!(tiles[0].letter, "P");
-        assert_eq!(tiles[1].icon, "music", "pinned app keeps its dock style");
+        assert_eq!(
+            names,
+            ["Assistant", "Calendar", "pomodoro", "Settings", "Spotify", "Weather"],
+            "native screens are always listed, once; widget-only apps are excluded"
+        );
+        let pomodoro = &tiles[2];
+        assert_eq!(pomodoro.icon, "", "third-party app uses its initial");
+        assert_eq!(pomodoro.letter, "P");
+        assert_eq!(tiles[4].icon, "music", "Spotify keeps its dock style");
     }
 }

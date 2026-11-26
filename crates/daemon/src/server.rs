@@ -83,6 +83,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/cast/control", post(cast_control))
         .route("/api/cast/media/{file}", get(cast_media_file))
         .route("/api/ota/status", get(ota_status))
+        .route("/spotify", get(spotify_page))
+        .route("/api/spotify/link", get(spotify_link_info).post(spotify_link_save))
         .route("/api/spotify/login", get(spotify_login))
         .route("/api/spotify/callback", get(spotify_callback))
         .route("/apps/{id}", get(app_root_redirect))
@@ -436,6 +438,8 @@ struct SetupBody {
     city: String,
     #[serde(default)]
     units: String,
+    #[serde(default)]
+    calendar_url: String,
 }
 
 /// Applies the setup page's choices, authorized by the one-time code on the device screen.
@@ -474,6 +478,18 @@ async fn setup_submit(
             notes.push(format!("The weather city couldn't be saved ({err})."));
         }
     }
+    let cal = body.calendar_url.trim();
+    if !cal.is_empty() {
+        match crate::calendar::normalize_url(cal) {
+            Some(url) => {
+                if let Err(err) = crate::today::write_calendar_url(&state.config.apps_dir, &url) {
+                    notes.push(format!("The calendar link couldn't be saved ({err})."));
+                }
+            }
+            None => notes.push("The calendar link should start with https:// or webcal://.".into()),
+        }
+    }
+    state.today_refresh.notify_one();
     let network = state.inner.lock().await.network;
     state.onboarding.complete(network).await;
     // The person holding the one-time code from the screen is the owner: hand them the admin
@@ -539,11 +555,91 @@ async fn bluetooth_discoverable(
     })))
 }
 
-async fn spotify_login(State(state): State<AppState>) -> Result<Redirect, ApiError> {
+const SPOTIFY_PAGE: &str = include_str!("spotify_page.html");
+
+/// Phone page for linking Spotify, opened from the QR code in Settings → Spotify.
+async fn spotify_page() -> Html<&'static str> {
+    Html(SPOTIFY_PAGE)
+}
+
+#[derive(Debug, Deserialize)]
+struct LinkCodeQuery {
+    #[serde(default)]
+    code: String,
+}
+
+async fn require_link_code(state: &AppState, code: &str) -> Result<(), ApiError> {
+    if state.media_bridge.spotify.link_code_ok(code).await {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "This link has expired. Scan the new code in Settings → Spotify on the Car Thing.",
+        ))
+    }
+}
+
+async fn spotify_link_info(
+    State(state): State<AppState>,
+    Query(q): Query<LinkCodeQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_link_code(&state, &q.code).await?;
+    let st = state.media_bridge.spotify.status().await;
+    Ok(Json(json!({
+        "configured": st.configured,
+        "authenticated": st.authenticated,
+        "redirect_uri": st.redirect_uri,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SpotifyLinkBody {
+    code: String,
+    #[serde(default)]
+    client_id: String,
+    #[serde(default)]
+    redirect_uri: String,
+}
+
+async fn spotify_link_save(
+    State(state): State<AppState>,
+    Json(body): Json<SpotifyLinkBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_link_code(&state, &body.code).await?;
+    state
+        .media_bridge
+        .spotify
+        .configure(Some(&body.client_id), Some(&body.redirect_uri))
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, err.to_string()))?;
+    if state.media_bridge.spotify.client_id().await.is_none() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Enter your Spotify client ID."));
+    }
+    let ev = state.spotify_event().await;
+    state.emit(ev);
+    Ok(Json(json!({ "login_url": format!("/api/spotify/login?code={}", body.code.trim()) })))
+}
+
+/// Starts the Spotify login. Needs the current link code (from the device's QR code) so
+/// only the person holding the device can link an account.
+async fn spotify_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LinkCodeQuery>,
+) -> Result<Redirect, ApiError> {
+    require_link_code(&state, &q.code).await?;
+    let redirect = state.media_bridge.spotify.redirect_uri().await;
+    let direct = redirect.starts_with("http://127.0.0.1") || redirect.starts_with("http://[::1]");
+    // Where the HTTPS relay sends the browser back: the address this phone used to reach us.
+    let origin = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .filter(|h| h.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b)))
+        .map(|h| format!("http://{h}"));
     let url = state
         .media_bridge
         .spotify
-        .start_auth()
+        .start_auth(if direct { None } else { origin.as_deref() })
         .await
         .map_err(|err| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, err.to_string()))?;
     Ok(Redirect::temporary(&url))
@@ -585,11 +681,14 @@ async fn spotify_callback(
     state.emit(DaemonEvent::Toast {
         message: "Connected to Spotify".into(),
     });
+    let ev = state.spotify_event().await;
+    state.emit(ev);
 
     Ok(Html(
-        "<!doctype html><html><body style='background:#0a101d;color:#f8fafc;font-family:system-ui;padding:48px'>\
-         <h2>ThingOS connected to Spotify</h2>\
-         <p>You can close this window and return to your Car Thing.</p>\
+        "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>\
+         <body style='background:#0a101d;color:#f8fafc;font-family:system-ui;padding:48px 24px;text-align:center'>\
+         <h2>Spotify is connected</h2>\
+         <p style='color:#94a3b8'>You can close this page. Your Car Thing now shows album art and your Spotify devices.</p>\
          </body></html>"
             .into(),
     ))
@@ -1289,9 +1388,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn media_status_and_spotify_login_unconfigured() {
+    async fn media_status_and_spotify_phone_link() {
         let (state, dir) = test_state(None);
-        let app = router(state);
+        let app = router(state.clone());
 
         let resp = app
             .clone()
@@ -1303,11 +1402,61 @@ mod tests {
         assert_eq!(body["bridge"]["active_source"], "local_fallback");
         assert_eq!(body["bridge"]["avrcp"]["connected"], false);
 
-        let resp = app
-            .oneshot(Request::get("/api/spotify/login").body(Body::empty()).unwrap())
+        let get = |uri: String| app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap());
+        // Logging in needs the one-time link code from the device screen.
+        let resp = get("/api/spotify/login".into()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = get("/api/spotify/link?code=ABC123".into()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        state.handle_shell_command(ShellCommand::SpotifyLinkStart).await;
+        let url = state.media_bridge.spotify.status().await.link_url.unwrap();
+        assert!(url.contains("/spotify?code="), "{url}");
+        let code = url.rsplit('=').next().unwrap().to_string();
+
+        let page = get(format!("/spotify?code={code}")).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let info = get(format!("/api/spotify/link?code={code}")).await.unwrap();
+        assert_eq!(info.status(), StatusCode::OK);
+
+        // With a code but no client ID yet, the login can't start.
+        let resp = get(format!("/api/spotify/login?code={code}")).await.unwrap();
+        let configured = state.media_bridge.spotify.status().await.configured;
+        if !configured {
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+
+        let save = |body: serde_json::Value| {
+            app.clone().oneshot(
+                Request::post("/api/spotify/link")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let bad = save(json!({"code": code, "client_id": "short", "redirect_uri": "https://relay.example/cb/"})).await.unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let ok = save(json!({"code": code, "client_id": "0123456789abcdef0123456789abcdef", "redirect_uri": "https://relay.example/cb/"}))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(ok.status(), StatusCode::OK);
+        let login_url = body_json(ok).await["login_url"].as_str().unwrap().to_string();
+
+        let resp = app
+            .clone()
+            .oneshot(Request::get(login_url).header(header::HOST, "192.168.44.2:8891").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        let location = resp.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(location.starts_with("https://accounts.spotify.com/authorize?"), "{location}");
+        let pairs: std::collections::HashMap<String, String> =
+            url::Url::parse(&location).unwrap().query_pairs().into_owned().collect();
+        assert_eq!(pairs["redirect_uri"], "https://relay.example/cb/");
+        let origin = pairs["state"].split_once('.').unwrap().1.to_string();
+        use base64::Engine;
+        let origin = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(origin).unwrap();
+        assert_eq!(origin, b"http://192.168.44.2:8891", "the relay forwards back to the address the phone used");
         let _ = std::fs::remove_dir_all(dir);
     }
 

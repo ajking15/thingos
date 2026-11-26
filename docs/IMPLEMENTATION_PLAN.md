@@ -123,9 +123,13 @@ Goal: the device looks like the prototype render.
 - **Verify on real phones** that the phone can open the device's address on its own hotspot
   (iPhone Personal Hotspot and Android Bluetooth tethering). If not, fall back to
   `SUPERBIRD_SETUP_HOST=thingos.local` over USB.
-- **Spotify login can't go through the phone as-is:** Spotify only accepts HTTPS or loopback
-  redirect URIs, and the phone can't reach the device's loopback. Needs an HTTPS redirect
-  relay (or AVRCP-only media) — decision needed.
+- ~~**Spotify login can't go through the phone as-is.**~~ Done: HTTPS relay page
+  (`docs/spotify-callback/index.html`). One-time owner setup: enable GitHub Pages from `/docs`,
+  create a Spotify developer app with redirect URI
+  `https://<you>.github.io/<repo>/spotify-callback/`, then Settings → Spotify on the device and
+  enter the client ID + that URI on the phone page. To verify on real phones: the relay's
+  redirect from HTTPS to the device's private `http://` address (the page also shows a button
+  if a browser blocks the automatic redirect).
 - ~~**Re-run setup** from the Settings app.~~ Done (`claude/setup-rerun`): Settings asks,
   the shell shows a native confirmation, and only a confirmation on the device restarts setup.
 - **Web apps share one origin** (`127.0.0.1:8892`), so the daemon can't tell which app made a
@@ -153,8 +157,9 @@ pass on device) remains. Follow-ups found along the way:
 |---|---|---|
 | 3.1 | **First-boot onboarding.** No keyboard and no Wi-Fi: pair the phone over Bluetooth, enable PAN tethering, then show a QR code that opens a setup page served by the daemon (reachable over the tether or USB-NCM) for timezone, location and Spotify login. **Implemented** (branch `claude/phone-setup`): onboarding screen, BlueZ pairing agent with on-screen passkey, tethering connect, one-time-code setup page (time zone, weather city/units). Not yet run on hardware; see the follow-ups below | L |
 | 3.2 | ~~Weather: daemon-side fetch + cache from the chosen provider using configured location; built-in widget reads it~~ **Done** (Open-Meteo, city from the Weather app config; also feeds the Weather app's widget) | M |
-| 3.3 | Calendar: next-event line in the clock widget, agenda widget from the chosen source. **Partly done:** next event comes from the agenda entered in the Calendar app; an external source (ICS / CalDAV / Google) is still open | M |
-| 3.4 | Spotify: PKCE login via the QR flow; Now Playing from Web API when online, AVRCP when only BT is available | M |
+| 3.3 | ~~Calendar: next-event line in the clock widget, agenda from the chosen source~~ **Done** (`claude/native-apps`): an `.ics` link (Google secret address, iCloud public calendar, Outlook) entered on the phone setup page; `calendar.rs` handles time zones, all-day, `RRULE`/`EXDATE`/moved occurrences; refreshed every 15 min | M |
+| 3.4 | ~~Spotify: PKCE login via the QR flow; Now Playing from Web API when online, AVRCP when only BT is available~~ **Done** (`claude/native-apps`): Settings → Spotify shows a QR code; the phone page takes the client ID and logs in through an HTTPS relay (`docs/spotify-callback/`); Now Playing switches Spotify Connect devices. AVRCP still covers playback without a login | M |
+| 3.8 | **First-party apps are native shell screens** (`claude/native-apps`): Now Playing, Weather (hourly + 7-day), Calendar (week agenda), Settings (phone, internet, brightness, wallpaper, Spotify, setup, memory, about) and Assistant are drawn by the shell (`ui/apps.slint`, `src/apps.rs`) instead of WebViews: ~no extra RAM, instant open, dial/buttons everywhere, testable on the host. The WebView runtime stays for third-party apps (Home Assistant, YouTube & Cast) | L |
 | 3.5 | Home Assistant: URL + token via config; lights/climate widgets live | S |
 | 3.6 | Bluetooth pairing UI (discoverable toggle exists at `/api/bluetooth/discoverable`) | S |
 | 3.7 | Timezone / NTP / 12–24 h setting so the clock is correct. **Partly done:** live local clock and `SUPERBIRD_CLOCK_24H`; setting the time zone and NTP on device remain | S |
