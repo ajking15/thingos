@@ -725,9 +725,10 @@ export component SuperbirdShell inherits Window {
             border-radius: 22px;
             background: root.moving_instance_id == w.instance_id ? #0ea5e922 : #0a101d44;
 
-            // Top-left QuickJS / Built-in badge
+            // Top-right QuickJS / Built-in badge. The Car Thing's dial overhangs the screen's
+            // top-right corner, so only this label (never the Remove button) may sit there.
             Rectangle {
-                x: 10px;
+                x: parent.width - self.width - 10px;
                 y: 8px;
                 width: w.is_quickjs ? 58px : 52px;
                 height: 20px;
@@ -744,9 +745,9 @@ export component SuperbirdShell inherits Window {
                 }
             }
 
-            // Top-right Remove (✕) button
+            // Top-left Remove (✕) button, clear of the dial.
             Rectangle {
-                x: parent.width - 34px;
+                x: 10px;
                 y: 8px;
                 width: 24px;
                 height: 24px;
@@ -763,7 +764,12 @@ export component SuperbirdShell inherits Window {
                     name: "close";
                 }
 
+                // 40px finger target around the 24px button.
                 TouchArea {
+                    x: -8px;
+                    y: -8px;
+                    width: 40px;
+                    height: 40px;
                     mouse-cursor: pointer;
                     clicked => { root.remove_widget(w.instance_id); }
                 }
