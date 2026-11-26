@@ -1,11 +1,13 @@
 //! Async IPC client bridging `superbird-shell` <-> `superbirdd` over the daemon's
 //! `/api/shell/ws` WebSocket (JSON text frames: `DaemonEvent` in, `ShellCommand` out).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use superbird_protocol::{DaemonEvent, ShellCommand};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
@@ -24,9 +26,28 @@ pub fn shell_ws_url(addr: &str) -> String {
     }
 }
 
+/// Where the shell gets superbirdd's admin token (the shell WebSocket is an admin endpoint).
+#[derive(Debug, Clone)]
+pub struct TokenSource {
+    /// `SUPERBIRD_ADMIN_TOKEN`, if set.
+    pub value: Option<String>,
+    /// The daemon's token file (`<state dir>/admin-token`), re-read on every connect because
+    /// the daemon may create it after the shell starts.
+    pub file: Option<PathBuf>,
+}
+
+impl TokenSource {
+    pub fn read(&self) -> Option<String> {
+        self.value.clone().filter(|t| !t.is_empty()).or_else(|| {
+            let raw = std::fs::read_to_string(self.file.as_ref()?).ok()?;
+            Some(raw.trim().to_string()).filter(|t| !t.is_empty())
+        })
+    }
+}
+
 /// Spawns a background Tokio runtime on its own thread so Slint's event loop stays 60fps.
 /// Returns a sender for `ShellCommand`s; incoming `IpcNotice`s are forwarded to `on_notice`.
-pub fn spawn_ipc_client<F>(addr: String, on_notice: F) -> mpsc::UnboundedSender<ShellCommand>
+pub fn spawn_ipc_client<F>(addr: String, token: TokenSource, on_notice: F) -> mpsc::UnboundedSender<ShellCommand>
 where
     F: Fn(IpcNotice) + Send + Sync + 'static,
 {
@@ -48,8 +69,26 @@ where
             };
 
             rt.block_on(async move {
+                let mut warned_auth = false;
                 loop {
-                    match tokio_tungstenite::connect_async(url.as_str()).await {
+                    let mut request = match url.as_str().into_client_request() {
+                        Ok(r) => r,
+                        Err(err) => {
+                            warn!(%err, %url, "Invalid superbirdd URL");
+                            return;
+                        }
+                    };
+                    match token.read().and_then(|t| format!("Bearer {t}").parse().ok()) {
+                        Some(value) => {
+                            request.headers_mut().insert("authorization", value);
+                        }
+                        None if !warned_auth => {
+                            warn!(file = ?token.file, "No admin token yet; superbirdd will refuse the shell until it exists");
+                            warned_auth = true;
+                        }
+                        None => {}
+                    }
+                    match tokio_tungstenite::connect_async(request).await {
                         Ok((socket, _)) => {
                             info!(%url, "Connected to superbirdd");
                             on_notice(IpcNotice::Connected);
@@ -102,6 +141,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::shell_ws_url;
+
+    #[test]
+    fn token_comes_from_env_value_then_file() {
+        use super::TokenSource;
+        let dir = std::env::temp_dir().join(format!("thingos-shell-tok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("admin-token");
+        let src = TokenSource { value: None, file: Some(file.clone()) };
+        assert_eq!(src.read(), None, "missing file");
+        std::fs::write(&file, "abc123\n").unwrap();
+        assert_eq!(src.read().as_deref(), Some("abc123"));
+        let env = TokenSource { value: Some("fromenv".into()), file: Some(file) };
+        assert_eq!(env.read().as_deref(), Some("fromenv"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn builds_ws_url_from_legacy_addr() {

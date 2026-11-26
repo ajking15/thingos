@@ -1,0 +1,19 @@
+# Bluetooth PAN tethering through the paired phone (iPhone Personal Hotspot,
+# Android Bluetooth tethering). superbirdd connects the phone's NAP, BlueZ
+# creates bnep0, and this gives it an address, route and DNS (to
+# systemd-resolved) from the phone's DHCP server.
+[Match]
+Name=bnep*
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=yes
+
+[DHCPv4]
+UseDNS=yes
+UseRoutes=yes
+
+[Link]
+# The device works offline too; don't hold up boot waiting for the phone.
+RequiredForOnline=no

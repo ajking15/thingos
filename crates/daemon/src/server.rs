@@ -7,6 +7,7 @@
 //! | `POST /api/apps/install`       | Hot-install a raw `.ctapp` body (optional SHA-256 header)  |
 //! | `DELETE /api/apps/{id}`        | Uninstall an app                                           |
 //! | `GET  /api/shell/ws`           | Shell IPC: `DaemonEvent` out / `ShellCommand` in (JSON)    |
+//! | `POST /api/dev/input`         | Dev/test: inject an `InputEvent` (needs SUPERBIRD_DEV_INPUT=1) |
 //! | `GET  /api/apps/{id}/ws`       | Per-app event stream filtered by manifest permissions      |
 //! | `GET  /apps/{id}/{*path}`      | Static files of installed web apps                         |
 
@@ -41,6 +42,8 @@ const MAX_SWU_BYTES: usize = 256 * 1024 * 1024;
 /// app assets and the permission-filtered per-app WebSocket (no install/admin endpoints).
 pub fn app_runtime_router(state: AppState) -> Router {
     Router::new()
+        // Apps can only *ask*; the shell gets a physical confirmation on the device.
+        .route("/api/system/setup/request", post(setup_restart_request))
         .route("/api/apps/{id}/ws", get(app_ws))
         .route("/api/apps/{id}/kv", get(app_kv_get).put(app_kv_set).delete(app_kv_delete))
         .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
@@ -61,9 +64,33 @@ pub fn app_runtime_router(state: AppState) -> Router {
 
 pub fn router(state: AppState) -> Router {
     let body_limit = state.config.max_bundle_bytes;
-    Router::new()
+
+    // Reachable without the admin token. On the device this port is open to every attached
+    // network, so keep this list to read-only info, the setup page (own one-time code),
+    // the Spotify OAuth browser flow, app assets, and LAN casting (the point of ThingCast).
+    let public = Router::new()
         .route("/api/health", get(health))
         .route("/api/apps", get(list_apps))
+        .route("/setup", get(setup_page))
+        .route("/api/setup", post(setup_submit))
+        .route("/cast", get(cast_remote_page))
+        .route(
+            "/api/cast/upload",
+            post(cast_upload).layer(DefaultBodyLimit::max(MAX_CAST_UPLOAD_BYTES)),
+        )
+        .route("/api/cast/status", get(cast_status))
+        .route("/api/cast/play", post(cast_play))
+        .route("/api/cast/control", post(cast_control))
+        .route("/api/cast/media/{file}", get(cast_media_file))
+        .route("/api/ota/status", get(ota_status))
+        .route("/api/spotify/login", get(spotify_login))
+        .route("/api/spotify/callback", get(spotify_callback))
+        .route("/apps/{id}", get(app_root_redirect))
+        .route("/apps/{id}/", get(app_index))
+        .route("/apps/{id}/{*path}", get(app_file));
+
+    // Everything that changes the system, drives the UI, or reads app data/secrets.
+    let admin = Router::new()
         .route(
             "/api/apps/install",
             post(install_app).layer(DefaultBodyLimit::max(body_limit)),
@@ -73,33 +100,21 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps/{id}/kv", get(app_kv_get).put(app_kv_set).delete(app_kv_delete))
         .route("/api/apps/{id}/config", get(app_config_get).put(app_config_set))
         .route("/api/shell/ws", get(shell_ws))
-        .route("/cast", get(cast_remote_page))
-        .route(
-            "/api/cast/upload",
-            post(cast_upload).layer(DefaultBodyLimit::max(MAX_CAST_UPLOAD_BYTES)),
-        )
+        .route("/api/dev/input", post(dev_input))
         .route("/api/media/status", get(media_status))
         .route("/api/bluetooth/discoverable", post(bluetooth_discoverable))
-        .route("/api/cast/status", get(cast_status))
-        .route("/api/cast/play", post(cast_play))
-        .route("/api/cast/control", post(cast_control))
-        .route("/api/cast/media/{file}", get(cast_media_file))
-        .route("/api/ota/status", get(ota_status))
         .route(
             "/api/ota/install",
             post(ota_install).layer(DefaultBodyLimit::max(MAX_SWU_BYTES)),
         )
         .route("/api/ota/confirm", post(ota_confirm))
         .route("/api/ota/reboot", post(ota_reboot))
-        .route("/api/spotify/login", get(spotify_login))
-        .route("/api/spotify/callback", get(spotify_callback))
         .route("/api/spotify/logout", post(spotify_logout))
         .route("/api/spotify/devices", get(spotify_devices))
         .route("/api/spotify/transfer", post(spotify_transfer))
-        .route("/apps/{id}", get(app_root_redirect))
-        .route("/apps/{id}/", get(app_index))
-        .route("/apps/{id}/{*path}", get(app_file))
-        .with_state(state)
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), admin_auth));
+
+    public.merge(admin).with_state(state)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -127,26 +142,29 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
+/// Bearer-token check for privileged endpoints (see `auth.rs`). Also applied to every route
+/// in the admin router by `admin_auth`; handlers that change the system call it too.
 fn check_token(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let Some(expected) = &state.config.install_token else {
+    let Some(expected) = &state.config.admin_token else {
         return Ok(());
     };
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    // Constant-time comparison.
-    let ok = provided.len() == expected.len()
-        && provided
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
-    if ok {
+    let header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if crate::auth::bearer_matches(expected, header) {
         Ok(())
     } else {
-        Err(ApiError::new(StatusCode::UNAUTHORIZED, "missing or invalid install token"))
+        Err(ApiError::new(StatusCode::UNAUTHORIZED, "missing or invalid admin token"))
+    }
+}
+
+/// Middleware for the admin router.
+async fn admin_auth(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    match check_token(&state, req.headers()) {
+        Ok(()) => next.run(req).await,
+        Err(err) => err.into_response(),
     }
 }
 
@@ -166,7 +184,7 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "service": "superbirdd",
         "version": env!("CARGO_PKG_VERSION"),
         "active_app_id": status.active_app_id,
-        "install_auth": state.config.install_token.is_some(),
+        "admin_auth": state.config.admin_token.is_some(),
         "display": display,
         "memory": {
             "used_mb": status.ram_used_mb,
@@ -400,6 +418,109 @@ fn default_discoverable_secs() -> u32 {
     120
 }
 
+// ---------------------------------------------------------------------------------------------
+// First-boot phone setup (opened from the QR code on the device)
+
+const SETUP_PAGE: &str = include_str!("setup_page.html");
+
+async fn setup_page() -> Html<&'static str> {
+    Html(SETUP_PAGE)
+}
+
+#[derive(Debug, Deserialize)]
+struct SetupBody {
+    code: String,
+    #[serde(default)]
+    timezone: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    units: String,
+}
+
+/// Applies the setup page's choices, authorized by the one-time code on the device screen.
+async fn setup_submit(
+    State(state): State<AppState>,
+    Json(body): Json<SetupBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::onboarding::CodeError;
+    match state.onboarding.check_code(&body.code).await {
+        Ok(()) => {}
+        Err(CodeError::Wrong) => {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "That code doesn't match the one on the device screen."))
+        }
+        Err(CodeError::LockedOut) => {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many wrong codes. Restart the device to get a new one.",
+            ))
+        }
+        Err(CodeError::AlreadyDone) => {
+            return Err(ApiError::new(StatusCode::CONFLICT, "This device is already set up."))
+        }
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    let tz = body.timezone.trim();
+    if !tz.is_empty() {
+        match crate::onboarding::apply_timezone(tz).await {
+            Ok(_) => {}
+            Err(err) => notes.push(format!("The time zone couldn't be set ({err}).")),
+        }
+    }
+    let city = body.city.trim();
+    if !city.is_empty() {
+        if let Err(err) = crate::today::write_weather_config(&state.config.apps_dir, city, &body.units) {
+            notes.push(format!("The weather city couldn't be saved ({err})."));
+        }
+    }
+    let network = state.inner.lock().await.network;
+    state.onboarding.complete(network).await;
+    // The person holding the one-time code from the screen is the owner: hand them the admin
+    // token once, for the developer CLI and OTA (`auth.rs`).
+    Ok(Json(json!({ "ok": true, "notes": notes, "admin_token": state.config.admin_token })))
+}
+
+/// The Settings app's "Set up phone again". All web apps share one origin, so this can't be
+/// restricted to Settings; instead it only triggers an on-device confirmation (rate-limited).
+async fn setup_restart_request(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.request_setup_restart().await {
+        Ok(Json(json!({ "pending_confirmation": true })))
+    } else {
+        Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Setup is already running, or was just requested. Check the Car Thing screen.",
+        ))
+    }
+}
+
+/// Dev/test only: injects a hardware `InputEvent` (button press or dial tick) exactly as
+/// if it came from evdev, so UI flows can be scripted without a device. Disabled unless
+/// `SUPERBIRD_DEV_INPUT=1`; device units never set it.
+async fn dev_input(
+    State(state): State<AppState>,
+    Json(event): Json<superbird_protocol::InputEvent>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !dev_input_enabled(std::env::var("SUPERBIRD_DEV_INPUT").ok().as_deref()) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "dev input injection is disabled (set SUPERBIRD_DEV_INPUT=1)",
+        ));
+    }
+    // Like real hardware input: wake the display (and reset its idle timer) first.
+    if state.display.wake().await {
+        let pct = state.display.status().await.current_brightness_pct;
+        state.inner.lock().await.brightness_pct = pct;
+        state.emit(DaemonEvent::SystemStatus(state.system_status().await));
+    }
+    state.emit(DaemonEvent::Input(event));
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn dev_input_enabled(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1" | "true"))
+}
+
 async fn bluetooth_discoverable(
     State(state): State<AppState>,
     Json(body): Json<DiscoverableBody>,
@@ -407,14 +528,14 @@ async fn bluetooth_discoverable(
     let hardware_applied = state
         .media_bridge
         .avrcp
-        .set_discoverable(body.timeout_secs)
+        .set_discoverable(body.timeout_secs, state.onboarding.device_name())
         .await
         .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
     Ok(Json(json!({
         "discoverable": body.timeout_secs > 0,
         "timeout_secs": body.timeout_secs,
         "hardware_applied": hardware_applied,
-        "alias": "ThingOS",
+        "alias": state.onboarding.device_name(),
     })))
 }
 
@@ -908,7 +1029,7 @@ mod tests {
             app_bind_addr: None,
             apps_dir: dir.clone(),
             dev_apps_dir: None,
-            install_token: token.map(str::to_owned),
+            admin_token: token.map(str::to_owned),
             max_bundle_bytes: 1024 * 1024,
             app_base_url: "http://localhost:8891".into(),
         });
@@ -1048,6 +1169,126 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_routes_need_the_token_and_public_ones_do_not() {
+        let token = "t".repeat(64);
+        let (state, dir) = test_state(Some(&token));
+        let app = router(state.clone());
+        let send = |req: Request<Body>| app.clone().oneshot(req);
+        let auth = format!("Bearer {token}");
+        let id = Uuid::nil();
+
+        // Admin: rejected without the token.
+        for (method, path) in [
+            ("GET", "/api/media/status".to_string()),
+            ("GET", format!("/api/apps/{id}/config")),
+            ("PUT", format!("/api/apps/{id}/kv")),
+            ("GET", "/api/shell/ws".to_string()),
+            ("POST", "/api/ota/reboot".to_string()),
+            ("POST", "/api/dev/input".to_string()),
+            ("POST", "/api/bluetooth/discoverable".to_string()),
+            ("POST", "/api/spotify/logout".to_string()),
+            ("DELETE", format!("/api/apps/{id}")),
+        ] {
+            let req = Request::builder().method(method).uri(&path).body(Body::empty()).unwrap();
+            assert_eq!(send(req).await.unwrap().status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+            let wrong = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header(header::AUTHORIZATION, format!("Bearer {}", "x".repeat(64)))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(send(wrong).await.unwrap().status(), StatusCode::UNAUTHORIZED, "{method} {path} wrong token");
+        }
+
+        // Admin: accepted with it.
+        let ok = Request::get("/api/media/status").header(header::AUTHORIZATION, &auth).body(Body::empty()).unwrap();
+        assert_eq!(send(ok).await.unwrap().status(), StatusCode::OK);
+
+        // Public: no token needed.
+        for path in ["/api/health", "/api/apps", "/setup", "/api/cast/status", "/api/ota/status", "/cast"] {
+            let req = Request::get(path).body(Body::empty()).unwrap();
+            assert_eq!(send(req).await.unwrap().status(), StatusCode::OK, "{path}");
+        }
+
+        // The owner gets the token once, from a successful setup.
+        let code = state.onboarding.state(superbird_protocol::NetworkLink::Usb).await.setup_code;
+        let setup = Request::post("/api/setup")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "code": code }).to_string()))
+            .unwrap();
+        let resp = send(setup).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["admin_token"], json!(token));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn setup_page_applies_choices_with_the_screen_code() {
+        let (state, dir) = test_state(None);
+        let app = router(state.clone());
+        let code = state.onboarding.state(superbird_protocol::NetworkLink::Usb).await.setup_code;
+        assert_eq!(code.len(), 6);
+
+        let page = app.clone().oneshot(Request::get("/setup").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+
+        let post = |body: serde_json::Value| {
+            Request::post("/api/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let wrong = app.clone().oneshot(post(json!({"code": "ZZZZZZ", "city": "X"}))).await.unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        assert!(crate::today::weather_config(&dir).is_none(), "nothing applied on a wrong code");
+
+        let ok = app
+            .clone()
+            .oneshot(post(json!({"code": code.to_lowercase(), "timezone": "America/Chicago", "city": "Manvel, TX", "units": "C"})))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(body_json(ok).await["ok"], json!(true));
+        let cfg = crate::today::weather_config(&dir).unwrap();
+        assert_eq!((cfg.city.as_str(), cfg.unit.as_str()), ("Manvel, TX", "C"));
+        assert!(state.onboarding.is_done().await);
+
+        let again = app.oneshot(post(json!({"code": code}))).await.unwrap();
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn user_activity_wakes_a_sleeping_display() {
+        let (state, dir) = test_state(None);
+        let mut events = state.events.subscribe();
+
+        state.handle_shell_command(ShellCommand::SleepDisplay).await;
+        assert!(state.display.is_asleep());
+        assert!(!state.system_status().await.display_on);
+
+        state.handle_shell_command(ShellCommand::UserActivity).await;
+        assert!(!state.display.is_asleep());
+        let status = state.system_status().await;
+        assert!(status.display_on);
+        assert!(status.brightness_pct > 0);
+
+        // The shell is told the screen is back on.
+        let mut saw_on = false;
+        while let Ok(ev) = events.try_recv() {
+            if let DaemonEvent::SystemStatus(s) = ev {
+                saw_on |= s.display_on;
+            }
+        }
+        assert!(saw_on);
+
+        // Activity while already awake changes nothing and emits nothing.
+        state.handle_shell_command(ShellCommand::UserActivity).await;
+        assert!(events.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn media_status_and_spotify_login_unconfigured() {
         let (state, dir) = test_state(None);
         let app = router(state);
@@ -1113,5 +1354,12 @@ mod tests {
         let body = body_json(resp).await;
         assert!(body["active"].is_null());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dev_input_is_off_by_default() {
+        assert!(!super::dev_input_enabled(None));
+        assert!(!super::dev_input_enabled(Some("0")));
+        assert!(super::dev_input_enabled(Some("1")));
     }
 }

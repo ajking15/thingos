@@ -3,10 +3,12 @@
 //!   2. **BlueZ AVRCP (`org.bluez.MediaPlayer1`)** — offline iOS/Android Bluetooth Now Playing & controls
 //!   3. **Local fallback** — keeps host dev mode interactive when neither backend is active
 
+pub mod artwork;
 pub mod avrcp;
 pub mod cast;
 pub mod spotify;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -14,6 +16,7 @@ use superbird_protocol::DaemonEvent;
 use tokio::sync::{broadcast, Mutex};
 use tracing::{debug, warn};
 
+use self::artwork::ArtworkCache;
 use self::avrcp::{AvrcpBridge, AvrcpPlayerSnapshot};
 use self::spotify::{SpotifyBridge, SpotifyConfig, SpotifyStatus};
 
@@ -63,10 +66,12 @@ impl MediaBridge {
     /// `DaemonEvent::MediaUpdated` into `events` whenever the active source updates.
     pub fn start(
         spotify_cfg: SpotifyConfig,
+        artwork_dir: PathBuf,
         media_state: Arc<Mutex<crate::state::DaemonState>>,
         events: broadcast::Sender<DaemonEvent>,
     ) -> Arc<Self> {
         let spotify = SpotifyBridge::new(spotify_cfg);
+        let artwork = Arc::new(ArtworkCache::new(artwork_dir));
         let active_source = Mutex::new(MediaSource::LocalFallback);
 
         // We construct the bridge with a placeholder AVRCP callback wired via weak/Arc after spawn.
@@ -104,9 +109,17 @@ impl MediaBridge {
             let bridge = bridge_for_spotify.clone();
             let state = state_for_spotify.clone();
             let events = events_for_spotify.clone();
+            let artwork = artwork.clone();
             tokio::spawn(async move {
                 match maybe_media {
-                    Some(media) => {
+                    Some(mut media) => {
+                        // Give the native shell a local copy of the album art.
+                        if let Some(url) = media.artwork_path.as_deref() {
+                            media.artwork_file = artwork
+                                .localize(url)
+                                .await
+                                .map(|p| p.display().to_string());
+                        }
                         *bridge.active_source.lock().await = MediaSource::SpotifyWebApi;
                         state.lock().await.media = media.clone();
                         let _ = events.send(DaemonEvent::MediaUpdated(media));

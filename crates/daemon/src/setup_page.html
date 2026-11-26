@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Set up ThingOS</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --card: rgba(30, 41, 59, 0.72);
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #f8fafc;
+    --muted: rgba(248, 250, 252, 0.66);
+    --accent: #38bdf8;
+    --ok: #34d399;
+    --err: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background: radial-gradient(circle at 20% 10%, #1e3a8a 0%, transparent 55%),
+      radial-gradient(circle at 90% 90%, #0e7490 0%, transparent 55%), var(--bg);
+    padding: max(24px, env(safe-area-inset-top)) 16px 40px;
+  }
+  main { max-width: 440px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 8px 0 4px; letter-spacing: -0.02em; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 16px;
+    margin-bottom: 14px;
+    backdrop-filter: blur(16px);
+  }
+  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  input, select {
+    width: 100%;
+    font: inherit;
+    color: var(--text);
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .seg { display: flex; gap: 8px; }
+  .seg button {
+    flex: 1;
+    font: inherit;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.8);
+    color: var(--text);
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #08121e; border-color: var(--accent); font-weight: 600; }
+  .row + .row { margin-top: 14px; }
+  button.primary {
+    width: 100%;
+    font: inherit;
+    font-weight: 700;
+    padding: 14px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--accent);
+    color: #08121e;
+    margin-top: 6px;
+  }
+  button.primary:disabled { opacity: 0.6; }
+  .msg { margin-top: 12px; font-size: 14px; min-height: 1.4em; }
+  .msg.err { color: var(--err); }
+  .done { text-align: center; padding: 28px 16px; }
+  .done .tick {
+    width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 12px;
+    display: grid; place-items: center; background: rgba(52, 211, 153, 0.18); color: var(--ok); font-size: 34px;
+  }
+  .hidden { display: none; }
+  details.dev { text-align: left; margin-top: 18px; font-size: 13px; color: var(--muted); }
+  details.dev summary { cursor: pointer; }
+  details.dev code {
+    display: block; margin: 8px 0; padding: 10px; border-radius: 10px; word-break: break-all;
+    background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border); color: var(--text);
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  details.dev button {
+    font: inherit; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.08); color: var(--text);
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Set up ThingOS</h1>
+  <p class="lead">A couple of details and your Car Thing is ready. You can change these later.</p>
+
+  <form id="form">
+    <div class="card">
+      <div class="row">
+        <label for="code">Code on the device screen</label>
+        <input id="code" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="9" required />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label for="tz">Time zone</label>
+        <select id="tz" name="timezone"></select>
+        <div class="hint" id="tzHint">Filled in from this phone.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label for="city">Weather city</label>
+        <input id="city" name="city" placeholder="e.g. Manvel, TX" autocomplete="address-level2" />
+        <div class="hint">Optional. Add a region to pick the right place.</div>
+      </div>
+      <div class="row">
+        <label>Temperature</label>
+        <div class="seg" role="group" aria-label="Temperature units">
+          <button type="button" data-units="F" aria-pressed="true">°F</button>
+          <button type="button" data-units="C" aria-pressed="false">°C</button>
+        </div>
+      </div>
+    </div>
+
+    <button class="primary" id="submit" type="submit">Finish setup</button>
+    <div class="msg" id="msg" role="status"></div>
+  </form>
+
+  <div class="card done hidden" id="done">
+    <div class="tick">✓</div>
+    <h2 style="margin:0 0 6px">You're all set</h2>
+    <p class="lead" style="margin:0" id="doneDetail">Your Car Thing is ready to use.</p>
+    <details class="dev hidden" id="dev">
+      <summary>Developer access</summary>
+      <p>Admin token for installing apps and system updates (<code style="display:inline;padding:0 4px">ctapp push --token</code>).
+        It's shown only now. Keep it private: it controls this device.</p>
+      <code id="token"></code>
+      <button type="button" id="copy">Copy</button>
+    </details>
+  </div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  if (params.get("code")) $("code").value = params.get("code");
+
+  // Time zones come from this phone's browser; the device ships no list of its own.
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [here];
+  if (!zones.includes(here)) zones.unshift(here);
+  for (const z of zones) {
+    const o = document.createElement("option");
+    o.value = z;
+    o.textContent = z.replaceAll("_", " ");
+    if (z === here) o.selected = true;
+    $("tz").appendChild(o);
+  }
+  $("tzHint").textContent = `Filled in from this phone (${here.replaceAll("_", " ")}).`;
+
+  let units = (navigator.language || "en-US").endsWith("-US") ? "F" : "C";
+  const setUnits = (u) => {
+    units = u;
+    document.querySelectorAll("[data-units]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.units === u)));
+  };
+  setUnits(units);
+  document.querySelectorAll("[data-units]").forEach((b) => (b.onclick = () => setUnits(b.dataset.units)));
+
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const msg = $("msg");
+    msg.className = "msg";
+    msg.textContent = "Saving…";
+    $("submit").disabled = true;
+    try {
+      const resp = await fetch("/api/setup", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: $("code").value,
+          timezone: $("tz").value,
+          city: $("city").value.trim(),
+          units,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(body.error || `Setup failed (${resp.status})`);
+      $("form").classList.add("hidden");
+      $("done").classList.remove("hidden");
+      if (body.notes && body.notes.length) $("doneDetail").textContent = body.notes.join(" ");
+      if (body.admin_token) {
+        $("token").textContent = body.admin_token;
+        $("dev").classList.remove("hidden");
+        $("copy").onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(body.admin_token);
+            $("copy").textContent = "Copied";
+          } catch {
+            $("copy").textContent = "Select and copy the text above";
+          }
+        };
+      }
+    } catch (err) {
+      msg.className = "msg err";
+      msg.textContent = err.message;
+      $("submit").disabled = false;
+    }
+  };
+</script>
+</body>
+</html>

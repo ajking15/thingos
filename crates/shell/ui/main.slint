@@ -1,3 +1,7 @@
+// Bundled UI font (OFL-1.1, from Slint's own Inter subset). The device image ships no
+// system fonts, so the shell must carry its own.
+import "fonts/Inter-VariableFont.ttf";
+
 export struct UiPrim {
     // 0 = Text, 1 = Icon, 2 = Progress, 3 = Toggle, 4 = Button
     kind: int,
@@ -6,6 +10,8 @@ export struct UiPrim {
     w: length,
     h: length,
     text: string,
+    // Canonical bundled icon id (see SbIcon); empty = no icon / unknown name (use `text`).
+    icon: string,
     // 0 = Primary, 1 = Muted, 2 = Accent, 3 = Amber, 4 = Emerald, 5 = Rose
     color_id: int,
     font_size: length,
@@ -14,6 +20,9 @@ export struct UiPrim {
     value: float,
     active: bool,
     action: string,
+    // Artwork primitive: decoded album art (valid when has_image)
+    image: image,
+    has_image: bool,
 }
 
 export struct UiWidget {
@@ -27,6 +36,30 @@ export struct UiWidget {
     can_resize: bool,
     is_quickjs: bool,
     prims: [UiPrim],
+}
+
+export struct UiDockItem {
+    name: string,
+    // SbIcon id
+    icon: string,
+    bg: color,
+    fg: color,
+    installed: bool,
+    // App is frozen in app-runtime.slice (fast resume)
+    frozen: bool,
+    // App is open in the foreground
+    running: bool,
+}
+
+export struct UiAppTile {
+    name: string,
+    // SbIcon id; empty -> show `letter`
+    icon: string,
+    letter: string,
+    bg: color,
+    fg: color,
+    frozen: bool,
+    running: bool,
 }
 
 export struct UiCatalogItem {
@@ -91,23 +124,153 @@ global Grid {
     }
 }
 
+// Monochrome SVG icon tinted with `tint`. Ids must stay in sync with ICON_IDS in
+// crates/shell/src/tree_layout.rs (a unit test checks this).
+component SbIcon inherits Image {
+    in property <string> name;
+    in property <color> tint: #ffffff;
+    colorize: tint;
+    image-fit: contain;
+    source: name == "bluetooth" ? @image-url("icons/bluetooth.svg")
+        : name == "bulb" ? @image-url("icons/bulb.svg")
+        : name == "calendar" ? @image-url("icons/calendar.svg")
+        : name == "cast" ? @image-url("icons/cast.svg")
+        : name == "check" ? @image-url("icons/check.svg")
+        : name == "clock" ? @image-url("icons/clock.svg")
+        : name == "close" ? @image-url("icons/close.svg")
+        : name == "cloud" ? @image-url("icons/cloud.svg")
+        : name == "cloud-sun" ? @image-url("icons/cloud-sun.svg")
+        : name == "fan" ? @image-url("icons/fan.svg")
+        : name == "globe" ? @image-url("icons/globe.svg")
+        : name == "grid" ? @image-url("icons/grid.svg")
+        : name == "heart" ? @image-url("icons/heart.svg")
+        : name == "home" ? @image-url("icons/home.svg")
+        : name == "lock" ? @image-url("icons/lock.svg")
+        : name == "mic" ? @image-url("icons/mic.svg")
+        : name == "minus" ? @image-url("icons/minus.svg")
+        : name == "move" ? @image-url("icons/move.svg")
+        : name == "music" ? @image-url("icons/music.svg")
+        : name == "next" ? @image-url("icons/next.svg")
+        : name == "pause" ? @image-url("icons/pause.svg")
+        : name == "play" ? @image-url("icons/play.svg")
+        : name == "plus" ? @image-url("icons/plus.svg")
+        : name == "power" ? @image-url("icons/power.svg")
+        : name == "prev" ? @image-url("icons/prev.svg")
+        : name == "rain" ? @image-url("icons/rain.svg")
+        : name == "resize" ? @image-url("icons/resize.svg")
+        : name == "settings" ? @image-url("icons/settings.svg")
+        : name == "snow" ? @image-url("icons/snow.svg")
+        : name == "star" ? @image-url("icons/star.svg")
+        : name == "sun" ? @image-url("icons/sun.svg")
+        : name == "thermometer" ? @image-url("icons/thermometer.svg")
+        : name == "unlock" ? @image-url("icons/unlock.svg")
+        : name == "usb" ? @image-url("icons/usb.svg")
+        : name == "volume" ? @image-url("icons/volume.svg")
+        : name == "volume-off" ? @image-url("icons/volume-off.svg")
+        : name == "wifi" ? @image-url("icons/wifi.svg")
+        : @image-url("icons/dot.svg");
+}
+
+// Current wallpaper and its frosted copy, set from Rust (crates/shell/src/wallpaper.rs).
+// Two layers (a/b) crossfade when the wallpaper changes.
+export global Backdrop {
+    in-out property <image> image-a;
+    in-out property <image> image-b;
+    in-out property <image> frosted-a;
+    in-out property <image> frosted-b;
+    in-out property <bool> show-b: false;
+}
+
+// Frosted-glass fill: draws the slice of the blurred wallpaper that sits behind this
+// element (via absolute-position), then a tint. Cheap stand-in for a live backdrop blur.
+// Place it as the first child, inset 1px so the parent's border stays visible.
+component GlassFill inherits Rectangle {
+    in property <color> tint: #161b2673;
+    // Square layer matching any overlay that covers this element's surroundings (e.g. the
+    // dim behind the Control Center), so the fill's square corners blend in.
+    in property <color> under: transparent;
+    // Region of the 200x120 frosted image (1/4 of the 800x480 screen) behind this element.
+    property <int> src-x: clamp(floor(root.absolute-position.x / 4px), 0, 199);
+    property <int> src-y: clamp(floor(root.absolute-position.y / 4px), 0, 119);
+    property <int> src-w: clamp(ceil(root.width / 4px), 1, 200 - src-x);
+    property <int> src-h: clamp(ceil(root.height / 4px), 1, 120 - src-y);
+    // No `clip`: the images are sized exactly to this element, so nothing overflows, and a
+    // rounded clip would make the renderer draw every glass element through an offscreen
+    // layer. The tint carries the corner radius; the frosted copy has the scrim baked in,
+    // so its square corners match the wallpaper around them.
+
+    Image {
+        width: root.width;
+        height: root.height;
+        source: Backdrop.frosted-a;
+        source-clip-x: root.src-x;
+        source-clip-y: root.src-y;
+        source-clip-width: root.src-w;
+        source-clip-height: root.src-h;
+        image-fit: fill;
+    }
+    Image {
+        width: root.width;
+        height: root.height;
+        source: Backdrop.frosted-b;
+        source-clip-x: root.src-x;
+        source-clip-y: root.src-y;
+        source-clip-width: root.src-w;
+        source-clip-height: root.src-h;
+        image-fit: fill;
+        opacity: Backdrop.show-b ? 1.0 : 0.0;
+        animate opacity { duration: 1100ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        background: root.under;
+    }
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        background: root.tint;
+        animate background { duration: 150ms; easing: ease-out; }
+    }
+}
+
 component GlassCard inherits Rectangle {
     in property <bool> focused: false;
     in property <bool> edit_mode: false;
     in property <bool> is_moving: false;
 
     border-radius: 22px;
-    background: is_moving ? #1e293bee : focused ? #1d2638cc : #161b26aa;
-    border-width: is_moving ? 2.5px : focused ? 2.5px : edit_mode ? 1.5px : 1px;
-    border-color: is_moving ? #38bdf8 : focused ? #ffffffeb : edit_mode ? #38bdf888 : #ffffff33;
+    background: transparent;
+    drop-shadow-blur: focused ? 24px : 14px;
+    drop-shadow-offset-y: focused ? 10px : 6px;
+    drop-shadow-color: #00000059;
 
     animate x { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate width { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate height { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate background { duration: 150ms; easing: ease-out; }
-    animate border-color { duration: 150ms; easing: ease-out; }
-    animate border-width { duration: 150ms; easing: ease-out; }
+
+    GlassFill {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        tint: is_moving ? #1e293bd9 : focused ? #2a3244a6 : #161b2673;
+    }
+
+    @children
+
+    // Border drawn above the content so the glass fill never covers it.
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        background: transparent;
+        border-width: is_moving ? 2.5px : focused ? 3px : edit_mode ? 1.5px : 1px;
+        border-color: is_moving ? #38bdf8 : focused ? #ffffffeb : edit_mode ? #38bdf888 : #ffffff29;
+        animate border-color { duration: 150ms; easing: ease-out; }
+        animate border-width { duration: 150ms; easing: ease-out; }
+    }
 }
 
 component WidgetTreeView inherits Rectangle {
@@ -139,13 +302,20 @@ component WidgetTreeView inherits Rectangle {
             overflow: elide;
         }
 
-        // Icon primitive
-        if prim.kind == 1: Text {
+        // Icon primitive (bundled SVG; letter fallback for unknown names)
+        if prim.kind == 1 && prim.icon != "": SbIcon {
+            width: parent.width;
+            height: parent.height;
+            name: prim.icon;
+            tint: Theme.resolve-color(prim.color_id);
+        }
+        if prim.kind == 1 && prim.icon == "": Text {
             width: parent.width;
             height: parent.height;
             text: prim.text;
             color: Theme.resolve-color(prim.color_id);
-            font-size: 20px;
+            font-size: 18px;
+            font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -190,7 +360,15 @@ component WidgetTreeView inherits Rectangle {
                 background: prim.active ? Theme.resolve-color(prim.color_id) : #ffffffcc;
                 animate x { duration: 150ms; easing: ease-out; }
 
-                Text {
+                if prim.icon != "": SbIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width * 0.6;
+                    height: parent.height * 0.6;
+                    name: prim.icon;
+                    tint: #0a101d;
+                }
+                if prim.icon == "": Text {
                     width: parent.width;
                     height: parent.height;
                     text: prim.text;
@@ -208,6 +386,32 @@ component WidgetTreeView inherits Rectangle {
             }
         }
 
+        // Artwork primitive: album art, or a gradient tile with a note when there is none
+        if prim.kind == 5: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 12px;
+            clip: true;
+            background: @linear-gradient(135deg, #ec4899 0%, #8b5cf6 50%, #06b6d4 100%);
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000066;
+            drop-shadow-offset-y: 4px;
+
+            if !prim.has_image: SbIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: parent.width * 0.42;
+                height: parent.height * 0.42;
+                name: "music";
+            }
+            if prim.has_image: Image {
+                width: parent.width;
+                height: parent.height;
+                source: prim.image;
+                image-fit: cover;
+            }
+        }
+
         // Button primitive
         if prim.kind == 4: Rectangle {
             width: parent.width;
@@ -217,16 +421,27 @@ component WidgetTreeView inherits Rectangle {
             border-width: 1px;
             border-color: #ffffff33;
 
-            Text {
-                width: parent.width;
-                height: parent.height;
-                text: prim.text;
-                color: #ffffff;
-                font-size: 13px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
+            HorizontalLayout {
+                padding-left: prim.text == "" ? 0px : 12px;
+                padding-right: prim.text == "" ? 0px : 12px;
+                spacing: 6px;
+                alignment: center;
+
+                if prim.icon != "": SbIcon {
+                    // Keep in sync with tree_layout::BUTTON_ICON.
+                    y: (parent.height - 16px) / 2;
+                    width: 16px;
+                    height: 16px;
+                    name: prim.icon;
+                }
+                if prim.text != "": Text {
+                    text: prim.text;
+                    color: #ffffff;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
 
             btn-ta := TouchArea {
@@ -243,6 +458,7 @@ export component SuperbirdShell inherits Window {
     width: 800px;
     height: 480px;
     background: #0a101d;
+    default-font-family: "Inter";
 
     in-out property <int> focused_index: 0;
     in-out property <int> picker_focus_index: 0;
@@ -252,7 +468,8 @@ export component SuperbirdShell inherits Window {
     in-out property <bool> picker_open: false;
     in-out property <bool> standby_open: false;
     in-out property <bool> hud_visible: false;
-    in-out property <string> hud_icon: "🔊";
+    // SbIcon id shown in the HUD pill ("volume", "volume-off", "sun").
+    in-out property <string> hud_icon: "volume";
     in-out property <string> hud_label: "Volume";
     in-out property <int> hud_pct: 68;
     in-out property <string> standby_track: "Midnight Horizon";
@@ -264,9 +481,38 @@ export component SuperbirdShell inherits Window {
     in-out property <string> ram_text: "118 / 512 MB · Slot A";
     in-out property <string> toast_text: "";
     in-out property <bool> daemon_connected: false;
+    // Top bar status (set from SystemStatus)
+    in-out property <string> network_icon: "globe";
+    in-out property <string> network_label: "Offline";
+    in-out property <bool> network_up: false;
+    in-out property <bool> bluetooth_on: false;
 
     in property <[UiWidget]> widgets: [];
     in property <[UiCatalogItem]> catalog_items: [];
+    in property <[UiDockItem]> dock_items: [];
+    // First-boot phone setup overlay (step: 0 pair, 1 connect, 2 finish on phone)
+    in-out property <bool> onboarding_visible: false;
+    in-out property <int> onboarding_step: 0;
+    in-out property <string> onboarding_device: "";
+    in-out property <string> onboarding_phone: "";
+    in-out property <string> onboarding_passkey: "";
+    in-out property <string> onboarding_url: "";
+    in-out property <string> onboarding_code: "";
+    in-out property <image> onboarding_qr;
+    // App Library (slide-up drawer)
+    in property <[UiAppTile]> library_items: [];
+    in-out property <bool> library_open: false;
+    in-out property <int> library_focus_index: 0;
+    // Control Center: dial focus row and whether the dial is scrubbing that row's slider
+    in-out property <int> cc_focus: 0;
+    in-out property <bool> cc_adjusting: false;
+    in-out property <int> volume_pct: 68;
+    in-out property <bool> free_ram_enabled: false;
+    in-out property <int> ram_used_mb: 118;
+    in-out property <int> ram_total_mb: 512;
+    in-out property <int> ram_daemon_mb: 0;
+    in-out property <int> ram_shell_mb: 0;
+    in-out property <int> ram_app_mb: 0;
     in property <[UiMoveSlot]> move_slots: [];
 
     callback dial_spin(int);
@@ -290,10 +536,67 @@ export component SuperbirdShell inherits Window {
     callback remove_widget(string);
     callback add_catalog_widget(string);
     callback launch_dock_app(int);
+    callback open_library();
+    callback close_library();
+    callback launch_library_app(int);
+    callback cc_activate(int);
+    callback free_ram();
+    callback next_wallpaper();
+    // First-boot phone setup
+    callback onboarding_answer(bool);
+    callback onboarding_skip();
+    // "Set up a phone again?" confirmation (requested by the Settings app)
+    in-out property <bool> setup_confirm_visible: false;
+    callback setup_confirm_answer(bool);
+    // Voice assistant (phase: 0 idle, 1 connecting, 2 listening, 3 error)
+    in-out property <int> voice_phase: 0;
+    in-out property <float> voice_level: 0;
+    in-out property <string> voice_message: "";
+    callback voice_toggle();
+
+    // Wallpaper (two layers crossfade) + legibility scrim
+    Image {
+        width: 800px;
+        height: 480px;
+        source: Backdrop.image-a;
+        image-fit: cover;
+    }
+    Image {
+        width: 800px;
+        height: 480px;
+        source: Backdrop.image-b;
+        image-fit: cover;
+        opacity: Backdrop.show-b ? 1.0 : 0.0;
+        animate opacity { duration: 1100ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        width: 800px;
+        height: 480px;
+        // Keep in sync with wallpaper::scrim_alpha (baked into the frosted copy).
+        background: @linear-gradient(180deg, #00000038 0%, #0000000f 45%, #00000057 100%);
+    }
+
+    // Desktop keyboard shortcuts that simulate the hardware controls during host dev.
+    // Off on the device (SUPERBIRD_DEV_KEYS=0): there, superbirdd is the only source
+    // of button/dial input and forwards it over IPC.
+    in property <bool> dev_keys: true;
 
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
         key-pressed(event) => {
+            if (root.setup_confirm_visible) {
+                if (event.text == Key.Return) { root.setup_confirm_answer(true); return accept; }
+                if (event.text == Key.Escape) { root.setup_confirm_answer(false); return accept; }
+                return accept;
+            }
+            if (root.onboarding_visible) {
+                if (root.onboarding_passkey != "" && event.text == Key.Return) { root.onboarding_answer(true); return accept; }
+                if (root.onboarding_passkey != "" && event.text == Key.Escape) { root.onboarding_answer(false); return accept; }
+                if (event.text == "k" || event.text == "K") { root.onboarding_skip(); return accept; }
+                return accept;
+            if (!root.dev_keys) {
+                return reject;
+            }
             if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
                 root.dial_spin(1);
                 return accept;
@@ -328,6 +631,12 @@ export component SuperbirdShell inherits Window {
             if (event.text == "4") { root.launch_dock_app(3); return accept; }
             if (event.text == "5") { root.toggle_cc(); return accept; }
             if (event.text == "s" || event.text == "S") { root.toggle_standby(); return accept; }
+            if (event.text == "w" || event.text == "W") { root.next_wallpaper(); return accept; }
+            if (event.text == "v" || event.text == "V") { root.voice_toggle(); return accept; }
+            if (event.text == "d" || event.text == "D") {
+                if (root.library_open) { root.close_library(); } else { root.open_library(); }
+                return accept;
+            }
             if (event.text == "[" || event.text == "]") {
                 root.set_page(root.active_page == 0 ? 1 : 0);
                 return accept;
@@ -338,45 +647,87 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // Top Status Bar & Edit Mode / Control Center Controls
+    // Top Status Bar: status badge (left), Edit / + Add, Control Center pill (right)
     Rectangle {
         x: 24px;
         y: 12px;
         width: 752px;
         height: 32px;
 
-        Text {
+        // Status badge: daemon dot + network state (prototype's top-left pill)
+        if !root.edit_mode: Rectangle {
             x: 0px;
-            width: 390px;
+            y: 1px;
+            width: badge-row.preferred-width + 24px;
+            height: 30px;
+            border-radius: 15px;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #0f121a59;
+            }
+            border-width: 1px;
+            border-color: #ffffff1f;
+
+            badge-row := HorizontalLayout {
+                x: 12px;
+                spacing: 8px;
+
+                Rectangle {
+                    y: 11px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.daemon_connected ? #1db954 : #fbbf24;
+                }
+                Text {
+                    text: "ThingOS · " + root.network_label;
+                    color: #ffffffd1;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.edit_mode: Text {
+            x: 0px;
+            width: 360px;
             height: 32px;
-            text: root.edit_mode
-                ? (root.moving_instance_id != "" ? "Move Widget · Tap a highlighted slot or spin dial" : "Edit Mode · Move, resize, remove, or add widgets")
-                : ("ThingOS · " + root.ram_text + (root.daemon_connected ? " · ●" : ""));
-            color: root.edit_mode ? #38bdf8 : #ffffffbb;
+            text: root.moving_instance_id != "" ? "Move Widget · Tap a highlighted slot or spin dial" : "Edit Mode · Move, resize, remove, or add widgets";
+            color: #38bdf8;
             font-size: 12px;
-            font-weight: root.edit_mode ? 600 : 400;
+            font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
         }
 
         // + Add Widget button (visible in Edit Mode)
         if root.edit_mode: Rectangle {
-            x: 424px;
+            x: 380px;
             y: 1px;
-            width: 96px;
+            width: 88px;
             height: 30px;
             border-radius: 15px;
             background: #0284c7dd;
             border-width: 1px;
             border-color: #7dd3fc;
 
-            Text {
-                text: "+ Add";
-                color: #ffffff;
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                SbIcon { y: 8px; width: 14px; height: 14px; name: "plus"; }
+                Text {
+                    text: "Add";
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
 
             TouchArea {
@@ -385,14 +736,55 @@ export component SuperbirdShell inherits Window {
             }
         }
 
+        // Voice assistant (push-to-talk; also long-press the dial)
+        if !root.edit_mode: Rectangle {
+            x: 436px;
+            y: 1px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: root.voice_phase == 1 || root.voice_phase == 2 ? #38bdf8 : transparent;
+            border-width: 1px;
+            border-color: root.voice_phase == 1 || root.voice_phase == 2 ? #38bdf8 : #ffffff33;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: 14px;
+                tint: #161b2673;
+                visible: !(root.voice_phase == 1 || root.voice_phase == 2);
+            }
+            SbIcon {
+                x: 7px;
+                y: 7px;
+                width: 16px;
+                height: 16px;
+                name: "mic";
+                tint: root.voice_phase == 1 || root.voice_phase == 2 ? #08121e : #ffffff;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.voice_toggle(); }
+            }
+        }
+
         // Edit / Done toggle pill
         Rectangle {
-            x: 528px;
+            x: 476px;
             y: 1px;
             width: 76px;
             height: 30px;
             border-radius: 15px;
-            background: root.edit_mode ? #10b981dd : #161b26cc;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: root.edit_mode ? #10b981dd : #161b2673;
+            }
             border-width: 1px;
             border-color: root.edit_mode ? #6ee7b7 : #ffffff33;
 
@@ -411,23 +803,51 @@ export component SuperbirdShell inherits Window {
             }
         }
 
-        // Control Center pill
+        // Control Center pill: brightness, network, Bluetooth, clock
         Rectangle {
-            x: 612px;
+            x: 562px;
             y: 1px;
-            width: 140px;
+            width: 190px;
             height: 30px;
             border-radius: 15px;
-            background: #161b26cc;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #161b2673;
+            }
             border-width: 1px;
             border-color: #ffffff33;
 
-            Text {
-                text: "☀ " + root.brightness_pct + "% · " + root.clock_text;
-                color: #ffffff;
-                font-size: 12px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                SbIcon { y: 7px; width: 16px; height: 16px; name: "sun"; }
+                SbIcon {
+                    y: 7px;
+                    width: 16px;
+                    height: 16px;
+                    name: root.network_icon;
+                    tint: root.network_up ? #ffffff : #ffffff59;
+                }
+                SbIcon {
+                    y: 7px;
+                    width: 16px;
+                    height: 16px;
+                    name: "bluetooth";
+                    tint: root.bluetooth_on ? #ffffff : #ffffff59;
+                }
+                Text {
+                    text: root.clock_text;
+                    color: #ffffff;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
             }
 
             TouchArea {
@@ -523,13 +943,12 @@ export component SuperbirdShell inherits Window {
                 border-width: 1px;
                 border-color: #fda4af;
 
-                Text {
-                    text: "✕";
-                    color: #ffffff;
-                    font-size: 11px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                SbIcon {
+                    x: 6px;
+                    y: 6px;
+                    width: 12px;
+                    height: 12px;
+                    name: "close";
                 }
 
                 TouchArea {
@@ -556,13 +975,23 @@ export component SuperbirdShell inherits Window {
                     border-width: 1px;
                     border-color: root.moving_instance_id == w.instance_id ? #7dd3fc : #ffffff44;
 
-                    Text {
-                        text: root.moving_instance_id == w.instance_id ? "Moving" : "✥ Move";
-                        color: #ffffff;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        if root.moving_instance_id != w.instance_id: SbIcon {
+                            y: 7px;
+                            width: 12px;
+                            height: 12px;
+                            name: "move";
+                        }
+                        Text {
+                            text: root.moving_instance_id == w.instance_id ? "Moving" : "Move";
+                            color: #ffffff;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
 
                     TouchArea {
@@ -586,13 +1015,23 @@ export component SuperbirdShell inherits Window {
                     border-width: 1px;
                     border-color: w.can_resize ? #ffffff44 : #ffffff1a;
 
-                    Text {
-                        text: w.can_resize ? (w.size_label + " ⤢") : w.size_label;
-                        color: w.can_resize ? #ffffff : #ffffff66;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        Text {
+                            text: w.size_label;
+                            color: w.can_resize ? #ffffff : #ffffff66;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if w.can_resize: SbIcon {
+                            y: 7px;
+                            width: 12px;
+                            height: 12px;
+                            name: "resize";
+                        }
                     }
 
                     TouchArea {
@@ -680,76 +1119,221 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // 5-App Floating Glass Dock (smoothly tucks in Edit Mode & lifts focused icon)
+    // 5-App Floating Glass Dock (data-driven from `dock_items`; lifts the focused icon,
+    // dims apps that are not installed, and marks a frozen background app with a dot)
     Rectangle {
-        x: 200px;
-        y: root.edit_mode ? 402px : 392px;
-        width: 400px;
-        height: 70px;
-        border-radius: 24px;
-        background: #161b26cc;
+        x: (800px - self.width) / 2;
+        y: root.edit_mode ? 404px : 392px;
+        width: 5 * 52px + 4 * 14px + 2 * 12px;
+        height: 76px;
+        border-radius: 26px;
+        background: transparent;
+        GlassFill {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: max(0px, parent.border-radius - 1px);
+            tint: #161b2666;
+        }
         border-width: 1px;
         border-color: #ffffff33;
         opacity: root.edit_mode ? 0.38 : 1.0;
         animate y { duration: 200ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
         animate opacity { duration: 180ms; easing: ease-out; }
 
-        HorizontalLayout {
-            padding: 10px;
-            spacing: 14px;
-            alignment: center;
+        for item[idx] in root.dock_items: Rectangle {
+            property <bool> is_focused: !root.edit_mode && !root.cc_open && !root.picker_open && root.focused_index == (root.widgets.length + idx);
+            x: 12px + idx * (52px + 14px);
+            y: is_focused ? 4px : 9px;
+            width: 52px;
+            height: 52px;
+            border-radius: 15px;
+            background: item.bg;
+            opacity: item.installed ? 1.0 : 0.45;
+            border-width: is_focused ? 2.5px : 0px;
+            border-color: #ffffff;
+            animate y { duration: 140ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+            animate border-width { duration: 120ms; easing: ease-out; }
 
-            for app_label[idx] in ["Spotify", "Home", "Weather", "Cal", "Settings"]: Rectangle {
-                property <bool> is_focused: !root.edit_mode && !root.cc_open && !root.picker_open && root.focused_index == (root.widgets.length + idx);
-                y: is_focused ? 5px : 10px;
-                width: 62px;
-                height: 50px;
-                border-radius: 14px;
-                background: idx == 0 ? #1db954 : idx == 1 ? #f59e0b : idx == 2 ? #0ea5e9 : idx == 3 ? #e2e8f0 : #475569;
-                border-width: is_focused ? 2.5px : 0px;
-                border-color: #ffffff;
-                animate y { duration: 140ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-                animate border-width { duration: 120ms; easing: ease-out; }
-
-                Text {
-                    text: app_label;
-                    color: idx == 3 ? #0f172a : #ffffff;
-                    font-size: 11px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                TouchArea {
-                    enabled: !root.edit_mode;
-                    mouse-cursor: pointer;
-                    clicked => { root.launch_dock_app(idx); }
-                }
+            SbIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 26px;
+                height: 26px;
+                name: item.icon;
+                tint: item.fg;
             }
+
+            TouchArea {
+                enabled: !root.edit_mode;
+                mouse-cursor: pointer;
+                clicked => { root.launch_dock_app(idx); }
+            }
+        }
+
+        // Frozen / running app indicator under its icon
+        for item[idx] in root.dock_items: Rectangle {
+            x: 12px + idx * (52px + 14px) + (52px - self.width) / 2;
+            y: 66px;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: item.frozen ? #38bdf8 : #ffffffcc;
+            visible: item.frozen || item.running;
         }
     }
 
-    // Animated Toast notification pill (slides up & fades smoothly)
+    // Dock grabber: opens the App Library (also Back on the home screen, or the D key)
+    if !root.edit_mode: Rectangle {
+        x: (800px - self.width) / 2;
+        y: 380px;
+        width: grab-ta.has-hover ? 64px : 48px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: grab-ta.has-hover ? #ffffffd9 : #ffffff7a;
+        animate width { duration: 160ms; easing: ease-out; }
+
+        grab-ta := TouchArea {
+            y: -8px;
+            height: 21px;
+            mouse-cursor: pointer;
+            clicked => { root.open_library(); }
+        }
+    }
+
+    // App Library: slide-up drawer with every installed app (dial to choose, click to open)
     Rectangle {
-        x: 230px;
-        y: root.toast_text != "" ? 354px : 382px;
-        width: 340px;
-        height: 28px;
-        border-radius: 14px;
-        background: #0f172aee;
-        border-width: 1px;
-        border-color: #38bdf888;
-        opacity: root.toast_text != "" ? 1.0 : 0.0;
-        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-        animate opacity { duration: 160ms; easing: ease-out; }
+        x: 0px;
+        y: root.library_open ? 0px : 480px;
+        width: 800px;
+        height: 480px;
+        background: transparent;
+        // Frosted wallpaper behind the drawer (no live blur on device)
+        GlassFill {
+            width: parent.width;
+            height: parent.height;
+            tint: #0c0f16d1;
+        }
+        animate y { duration: 300ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+        if root.library_open: TouchArea {}
 
         Text {
-            text: root.toast_text;
-            color: #e0f2fe;
+            x: 28px;
+            y: 20px;
+            text: "App Library";
+            color: #ffffff;
+            font-size: 22px;
+            font-weight: 700;
+        }
+        Text {
+            x: 28px;
+            y: 50px;
+            text: "Spin the dial to choose · Click to open · Back to close";
+            color: #ffffff8c;
             font-size: 12px;
+        }
+
+        // Close pill
+        Rectangle {
+            x: 800px - 28px - self.width;
+            y: 22px;
+            width: 76px;
+            height: 30px;
+            border-radius: 15px;
+            background: #ffffff24;
+            Text { text: "Close"; color: #ffffff; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.close_library(); }
+            }
+        }
+
+        if root.library_items.length == 0: Text {
+            x: 0px;
+            y: 200px;
+            width: 800px;
+            text: "No apps installed yet. Push a .ctapp with `just push-app`.";
+            color: #ffffff8c;
+            font-size: 14px;
             horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
+        }
+
+        Flickable {
+            x: 28px;
+            y: 80px;
+            width: 744px;
+            height: 380px;
+            content-height: max(380px, ceil(root.library_items.length / 5) * (128px + 16px));
+            // Keep the dial-focused row in view
+            content-y: -max(0px, floor(root.library_focus_index / 5) * (128px + 16px) - 128px - 16px);
+
+            for tile[idx] in root.library_items: Rectangle {
+                property <bool> is_focused: root.library_open && root.library_focus_index == idx;
+                x: mod(idx, 5) * (136px + 16px);
+                y: floor(idx / 5) * (128px + 16px) + 6px;
+                width: 136px;
+                height: 128px;
+                border-radius: 18px;
+                background: is_focused ? #ffffff26 : #ffffff0f;
+                border-width: is_focused ? 2.5px : 1px;
+                border-color: is_focused ? #ffffffeb : #ffffff14;
+                animate background { duration: 120ms; easing: ease-out; }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 16px;
+                    width: 60px;
+                    height: 60px;
+                    border-radius: 16px;
+                    background: tile.bg;
+
+                    if tile.icon != "": SbIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 30px;
+                        height: 30px;
+                        name: tile.icon;
+                        tint: tile.fg;
+                    }
+                    if tile.icon == "": Text {
+                        text: tile.letter;
+                        color: tile.fg;
+                        font-size: 26px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    x: 8px;
+                    y: 86px;
+                    width: parent.width - 16px;
+                    text: tile.name;
+                    color: #ffffff;
+                    font-size: 13px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                if tile.frozen || tile.running: Text {
+                    x: 8px;
+                    y: 104px;
+                    width: parent.width - 16px;
+                    text: tile.frozen ? "Paused · fast resume" : "Open";
+                    color: tile.frozen ? #7dd3fc : #ffffff99;
+                    font-size: 10.5px;
+                    horizontal-alignment: center;
+                }
+
+                TouchArea {
+                    enabled: root.library_open;
+                    mouse-cursor: pointer;
+                    clicked => { root.launch_library_app(idx); }
+                }
+            }
         }
     }
 
@@ -773,7 +1357,16 @@ export component SuperbirdShell inherits Window {
             width: 370px;
             height: 452px;
             border-radius: 24px;
-            background: #121621f5;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #121621d9;
+                under: #02061799;
+            }
             border-width: 1px;
             border-color: #ffffff33;
             animate x { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
@@ -893,7 +1486,8 @@ export component SuperbirdShell inherits Window {
         }
     }
 
-    // Top-Right Control Center Slide-Over Drawer (animated open/close + dial brightness scrub)
+    // Top-Right Control Center. The dial moves `cc_focus` between rows; clicking a slider
+    // row toggles `cc_adjusting` (the dial then scrubs it), clicking a button runs it.
     Rectangle {
         x: 0px;
         y: 0px;
@@ -913,108 +1507,190 @@ export component SuperbirdShell inherits Window {
             width: 300px;
             height: 452px;
             border-radius: 24px;
-            background: #121621f2;
+            background: transparent;
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: max(0px, parent.border-radius - 1px);
+                tint: #121621d9;
+                under: #02061780;
+            }
             border-width: 1px;
             border-color: #ffffff33;
             animate x { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
             if root.cc_open: TouchArea {}
 
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text { text: "CONTROL CENTER"; color: #ffffff99; font-size: 12px; font-weight: 600; }
+            Text {
+                x: 18px;
+                y: 18px;
+                text: "Control Center";
+                color: #ffffff;
+                font-size: 15px;
+                font-weight: 700;
+            }
 
-                // Brightness Scrub Card (spin rotary dial to scrub smoothly)
-                Rectangle {
-                    height: 76px;
-                    border-radius: 16px;
-                    background: #1e293bcc;
-                    border-width: 1px;
-                    border-color: #38bdf866;
+            // Rows 0-1: sliders
+            for slider[i] in [
+                { icon: "sun", label: "Brightness", pct: root.brightness_pct },
+                { icon: root.volume_pct == 0 ? "volume-off" : "volume", label: "Volume", pct: root.volume_pct },
+            ]: Rectangle {
+                property <bool> focused: root.cc_open && root.cc_focus == i;
+                property <bool> adjusting: focused && root.cc_adjusting;
+                x: 14px;
+                y: 48px + i * 66px;
+                width: 272px;
+                height: 58px;
+                border-radius: 16px;
+                background: adjusting ? #0c4a6ecc : #ffffff12;
+                border-width: focused ? 2px : 1px;
+                border-color: adjusting ? #38bdf8 : focused ? #ffffffeb : #ffffff14;
+                animate background { duration: 120ms; easing: ease-out; }
 
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text { text: "☀ Brightness (Spin Dial)"; color: #ffffffcc; font-size: 12px; font-weight: 600; }
-                            Text { text: root.brightness_pct + "%"; color: #38bdf8; font-size: 13px; font-weight: 700; }
-                        }
-
-                        Rectangle {
-                            height: 12px;
-                            border-radius: 6px;
-                            background: #ffffff22;
-                            clip: true;
-
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * clamp(root.brightness_pct / 100.0, 0.0, 1.0);
-                                height: parent.height;
-                                border-radius: 6px;
-                                background: #38bdf8;
-                                animate width { duration: 110ms; easing: ease-out; }
-                            }
-                        }
-                    }
-                }
-
-                Text { text: "Memory: " + root.ram_text; color: #34d399; font-size: 13px; }
+                SbIcon { x: 12px; y: 12px; width: 16px; height: 16px; name: slider.icon; tint: #ffffffcc; }
                 Text {
-                    text: root.daemon_connected ? "Daemon: Connected" : "Daemon: Standalone Preview";
-                    color: root.daemon_connected ? #38bdf8 : #fbbf24;
+                    x: 36px;
+                    y: 11px;
+                    text: slider.label + (adjusting ? " · spin dial" : "");
+                    color: #ffffffcc;
                     font-size: 12px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: parent.width - 12px - self.width;
+                    y: 11px;
+                    text: slider.pct + "%";
+                    color: adjusting ? #7dd3fc : #ffffff;
+                    font-size: 12px;
+                    font-weight: 700;
                 }
                 Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: #0284c7cc;
-                    Text { text: root.edit_mode ? "Exit Edit Mode" : "Edit Homescreen"; color: #ffffff; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle_cc();
-                            root.toggle_edit_mode();
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: #7c2d12cc;
-                    Text { text: "StandBy Night Clock (Key S)"; color: #fed7aa; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle_cc();
-                            root.toggle_standby();
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: #334155cc;
-                    Text { text: "Sleep Display (Hold Btn 5)"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle_cc();
-                            root.sleep_display();
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
+                    x: 12px;
+                    y: 36px;
+                    width: parent.width - 24px;
+                    height: 10px;
+                    border-radius: 5px;
                     background: #ffffff22;
-                    Text { text: "Close (Dial Click / Back)"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-                    if root.cc_open: TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle_cc(); }
+                    clip: true;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * clamp(slider.pct / 100.0, 0.0, 1.0);
+                        height: parent.height;
+                        border-radius: 5px;
+                        background: adjusting ? #38bdf8 : #ffffff;
+                        animate width { duration: 110ms; easing: ease-out; }
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cc_activate(i); }
+                }
+            }
+
+            // Rows 2-7: actions (2 x 3 grid)
+            for action[j] in [
+                { icon: "move", label: root.edit_mode ? "Done Editing" : "Edit Home", enabled: true },
+                { icon: "close", label: "Free RAM", enabled: root.free_ram_enabled },
+                { icon: "star", label: "Wallpaper", enabled: true },
+                { icon: "grid", label: "App Library", enabled: true },
+                { icon: "clock", label: "StandBy", enabled: true },
+                { icon: "power", label: "Sleep", enabled: true },
+            ]: Rectangle {
+                property <bool> focused: root.cc_open && root.cc_focus == j + 2;
+                x: 14px + mod(j, 2) * 140px;
+                y: 182px + floor(j / 2) * 46px;
+                width: 132px;
+                height: 40px;
+                border-radius: 12px;
+                background: #ffffff1a;
+                opacity: action.enabled ? 1.0 : 0.4;
+                border-width: focused ? 2px : 1px;
+                border-color: focused ? #ffffffeb : #ffffff1a;
+
+                SbIcon { x: 12px; y: 12px; width: 16px; height: 16px; name: action.icon; }
+                Text {
+                    x: 36px;
+                    width: parent.width - 44px;
+                    height: parent.height;
+                    text: action.label;
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    enabled: action.enabled;
+                    mouse-cursor: pointer;
+                    clicked => { root.cc_activate(j + 2); }
+                }
+            }
+
+            // Memory: segmented by cgroup slice (OS/other is whatever the slices don't account for)
+            Rectangle {
+                property <int> other-mb: max(0, root.ram_used_mb - root.ram_daemon_mb - root.ram_shell_mb - root.ram_app_mb);
+                property <float> total: max(1, root.ram_total_mb);
+                x: 14px;
+                y: 326px;
+                width: 272px;
+                height: 112px;
+                border-radius: 16px;
+                background: #ffffff12;
+                border-width: 1px;
+                border-color: #ffffff14;
+
+                Text { x: 12px; y: 10px; text: "MEMORY"; color: #ffffff99; font-size: 11px; font-weight: 600; }
+                Text {
+                    x: parent.width - 12px - self.width;
+                    y: 10px;
+                    text: root.ram_used_mb + " / " + root.ram_total_mb + " MB";
+                    color: #ffffff;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+
+                bar := Rectangle {
+                    x: 12px;
+                    y: 34px;
+                    width: parent.width - 24px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: #ffffff1f;
+                    clip: true;
+
+                    seg-os := Rectangle { x: 0px; width: bar.width * other-mb / total; background: #64748b; }
+                    seg-daemon := Rectangle { x: seg-os.width; width: bar.width * root.ram_daemon_mb / total; background: #22c55e; }
+                    seg-shell := Rectangle { x: seg-os.width + seg-daemon.width; width: bar.width * root.ram_shell_mb / total; background: #38bdf8; }
+                    Rectangle {
+                        x: seg-os.width + seg-daemon.width + seg-shell.width;
+                        width: bar.width * root.ram_app_mb / total;
+                        background: #f59e0b;
+                        animate width { duration: 300ms; easing: ease-out; }
+                    }
+                }
+
+                for legend[k] in [
+                    { c: #64748b, t: "OS " + other-mb + "M" },
+                    { c: #22c55e, t: "Daemon " + root.ram_daemon_mb + "M" },
+                    { c: #38bdf8, t: "Shell " + root.ram_shell_mb + "M" },
+                    { c: #f59e0b, t: root.ram_app_mb > 0 ? "App " + root.ram_app_mb + "M" : "App unloaded" },
+                ]: Rectangle {
+                    x: 12px + mod(k, 2) * 128px;
+                    y: 58px + floor(k / 2) * 22px;
+                    width: 124px;
+                    height: 18px;
+                    Rectangle { x: 0px; y: 5px; width: 8px; height: 8px; border-radius: 4px; background: legend.c; }
+                    Text {
+                        x: 14px;
+                        width: parent.width - 14px;
+                        height: parent.height;
+                        text: legend.t;
+                        color: #ffffffad;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }
@@ -1041,8 +1717,15 @@ export component SuperbirdShell inherits Window {
             spacing: 10px;
             alignment: center;
 
+            SbIcon {
+                y: 13px;
+                width: 18px;
+                height: 18px;
+                name: root.hud_icon;
+            }
+
             Text {
-                text: root.hud_icon + " " + root.hud_label;
+                text: root.hud_label;
                 color: #ffffff;
                 font-size: 12px;
                 font-weight: 600;
@@ -1075,6 +1758,466 @@ export component SuperbirdShell inherits Window {
                 font-weight: 700;
                 vertical-alignment: center;
             }
+        }
+    }
+
+    // First-boot phone setup: Pair -> Connect -> Finish on phone (QR code)
+    if root.onboarding_visible: Rectangle {
+        width: 800px;
+        height: 480px;
+
+        GlassFill {
+            width: parent.width;
+            height: parent.height;
+            tint: #0b0e15e0;
+        }
+        // Swallow touches meant for the home screen underneath.
+        TouchArea {}
+
+        Text {
+            x: 28px;
+            y: 26px;
+            text: "Welcome to ThingOS";
+            color: #ffffff;
+            font-size: 26px;
+            font-weight: 700;
+        }
+        Text {
+            x: 28px;
+            y: 62px;
+            text: "Let's set up your Car Thing with your phone.";
+            color: #ffffffa6;
+            font-size: 13px;
+        }
+
+        // Steps
+        for st[i] in [
+            { title: "Pair your phone", sub: "Over Bluetooth" },
+            { title: "Connect to the internet", sub: "Phone hotspot over Bluetooth" },
+            { title: "Finish on your phone", sub: "Scan the code" },
+        ]: Rectangle {
+            property <bool> current: root.onboarding_step == i;
+            property <bool> done: root.onboarding_step > i;
+            x: 28px;
+            y: 112px + i * 76px;
+            width: 300px;
+            height: 64px;
+            border-radius: 16px;
+            background: current ? #ffffff17 : transparent;
+            border-width: current ? 1px : 0px;
+            border-color: #ffffff29;
+
+            Rectangle {
+                x: 12px;
+                y: 16px;
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: done ? #34d39933 : current ? #38bdf8 : #ffffff1a;
+                if done: SbIcon { x: 8px; y: 8px; width: 16px; height: 16px; name: "check"; tint: #34d399; }
+                if !done: Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: i + 1;
+                    color: current ? #08121e : #ffffff99;
+                    font-size: 14px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                x: 56px;
+                y: 13px;
+                text: st.title;
+                color: current || done ? #ffffff : #ffffff8c;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Text {
+                x: 56px;
+                y: 34px;
+                text: st.sub;
+                color: #ffffff80;
+                font-size: 12px;
+            }
+        }
+
+        // Skip (touch / K in host dev)
+        Text {
+            x: 40px;
+            y: 438px;
+            text: "Skip setup";
+            color: skip-ta.has-hover ? #ffffffcc : #ffffff73;
+            font-size: 12px;
+            skip-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.onboarding_skip(); }
+            }
+        }
+
+        // Step content panel
+        Rectangle {
+            x: 356px;
+            y: 100px;
+            width: 416px;
+            height: 344px;
+            border-radius: 24px;
+            background: transparent;
+            border-width: 1px;
+            border-color: #ffffff29;
+
+            GlassFill {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: 23px;
+                tint: #161b26b3;
+                under: #0b0e15e0;
+            }
+
+            // 1. Pair: waiting for the phone
+            if root.onboarding_step == 0 && root.onboarding_passkey == "": Rectangle {
+                SbIcon { x: 28px; y: 36px; width: 44px; height: 44px; name: "bluetooth"; tint: #38bdf8; }
+                Text {
+                    x: 28px;
+                    y: 104px;
+                    width: 360px;
+                    text: "On your phone, open Settings → Bluetooth and choose:";
+                    color: #ffffffcc;
+                    font-size: 15px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 28px;
+                    y: 160px;
+                    text: root.onboarding_device;
+                    color: #7dd3fc;
+                    font-size: 30px;
+                    font-weight: 700;
+                }
+                Text {
+                    x: 28px;
+                    y: 264px;
+                    width: 360px;
+                    text: "Keep this screen open. You'll be asked to confirm a code.";
+                    color: #ffffff80;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            // 1b. Pair: confirm the passkey
+            if root.onboarding_passkey != "": Rectangle {
+                Text {
+                    x: 28px;
+                    y: 36px;
+                    width: 360px;
+                    text: "Does your phone show this code?";
+                    color: #ffffffcc;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: 28px;
+                    y: 84px;
+                    text: root.onboarding_passkey;
+                    color: #ffffff;
+                    font-size: 52px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                }
+                for ans[k] in [
+                    { label: "Yes, pair", hint: "Click the dial", yes: true },
+                    { label: "No", hint: "Press Back", yes: false },
+                ]: Rectangle {
+                    x: 28px + k * 184px;
+                    y: 214px;
+                    width: 172px;
+                    height: 72px;
+                    border-radius: 16px;
+                    background: ans.yes ? #38bdf8 : #ffffff1f;
+                    Text {
+                        y: 14px;
+                        width: parent.width;
+                        text: ans.label;
+                        color: ans.yes ? #08121e : #ffffff;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        y: 40px;
+                        width: parent.width;
+                        text: ans.hint;
+                        color: ans.yes ? #08121ecc : #ffffff99;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.onboarding_answer(ans.yes); }
+                    }
+                }
+            }
+
+            // 2. Connect: phone paired, waiting for its hotspot
+            if root.onboarding_step == 1 && root.onboarding_passkey == "": Rectangle {
+                SbIcon { x: 28px; y: 36px; width: 44px; height: 44px; name: "globe"; tint: #38bdf8; }
+                Text {
+                    x: 28px;
+                    y: 100px;
+                    width: 360px;
+                    text: "Paired with " + root.onboarding_phone;
+                    color: #34d399;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    x: 28px;
+                    y: 132px;
+                    width: 360px;
+                    text: "Now share your phone's internet over Bluetooth:\n• iPhone: Settings → Personal Hotspot → Allow Others to Join\n• Android: Settings → Hotspot & tethering → Bluetooth tethering";
+                    color: #ffffffcc;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 28px;
+                    y: 290px;
+                    text: "Waiting for internet…";
+                    color: #ffffff80;
+                    font-size: 12px;
+                }
+            }
+
+            // 3. Finish on phone: QR code to the setup page
+            if root.onboarding_step == 2: Rectangle {
+                Rectangle {
+                    x: 24px;
+                    y: 24px;
+                    width: 200px;
+                    height: 200px;
+                    border-radius: 12px;
+                    background: #ffffff;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.onboarding_qr;
+                        image-fit: contain;
+                        image-rendering: pixelated;
+                    }
+                }
+                Text {
+                    x: 244px;
+                    y: 32px;
+                    width: 150px;
+                    text: "Scan with your phone's camera";
+                    color: #ffffff;
+                    font-size: 16px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 244px;
+                    y: 96px;
+                    width: 150px;
+                    text: "Pick your time zone and weather city, then tap Finish.";
+                    color: #ffffffa6;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 244px;
+                    y: 176px;
+                    text: "CODE";
+                    color: #ffffff80;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: 244px;
+                    y: 192px;
+                    text: root.onboarding_code;
+                    color: #7dd3fc;
+                    font-size: 24px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                }
+                Text {
+                    x: 24px;
+                    y: 250px;
+                    width: 368px;
+                    text: "Or open " + root.onboarding_url;
+                    color: #ffffff80;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // Voice assistant pill: state, live mic level, how to stop
+    if root.voice_phase != 0: Rectangle {
+        x: (800px - self.width) / 2;
+        y: 54px;
+        width: 420px;
+        height: 60px;
+        border-radius: 30px;
+        background: #0f172af5;
+        border-width: 1.5px;
+        border-color: root.voice_phase == 3 ? #fb7185 : #38bdf8;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000080;
+
+        Rectangle {
+            x: 12px;
+            y: 12px;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: root.voice_phase == 3 ? #fb718533 : #38bdf833;
+            SbIcon {
+                x: 9px;
+                y: 9px;
+                width: 18px;
+                height: 18px;
+                name: "mic";
+                tint: root.voice_phase == 3 ? #fb7185 : #7dd3fc;
+            }
+        }
+        Text {
+            x: 58px;
+            y: 10px;
+            width: 270px;
+            text: root.voice_phase == 1 ? "Connecting to your phone…"
+                : root.voice_phase == 2 ? "Listening — speak to your assistant"
+                : root.voice_message;
+            color: #ffffff;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            x: 58px;
+            y: 31px;
+            width: 270px;
+            text: root.voice_phase == 3 ? "Voice commands" : "Press Back or click the dial to stop";
+            color: #ffffff8c;
+            font-size: 11px;
+            overflow: elide;
+        }
+        // Level meter: five bars that follow the mic level while listening
+        for bar[i] in 5: Rectangle {
+            property <float> threshold: (i + 1) / 6;
+            property <length> full: 8px + i * 4px;
+            x: 340px + i * 13px;
+            y: 30px - self.height / 2;
+            width: 7px;
+            height: root.voice_phase == 2 && root.voice_level >= threshold ? full : 6px;
+            border-radius: 3.5px;
+            background: root.voice_phase == 2 && root.voice_level >= threshold ? #38bdf8 : #ffffff33;
+            animate height { duration: 90ms; easing: ease-out; }
+        }
+    }
+
+    // "Set up a phone again?" — requested by the Settings app, confirmed on the device
+    if root.setup_confirm_visible: Rectangle {
+        width: 800px;
+        height: 480px;
+        background: #020617b3;
+        TouchArea {}
+
+        Rectangle {
+            x: (800px - self.width) / 2;
+            y: (480px - self.height) / 2;
+            width: 460px;
+            height: 248px;
+            border-radius: 24px;
+            // Solid, not GlassFill: a modal can sit over other glass cards, where the glass
+            // fill's square corners wouldn't match what's around them.
+            background: #121621f5;
+            border-width: 1px;
+            border-color: #ffffff33;
+
+            SbIcon { x: 28px; y: 28px; width: 32px; height: 32px; name: "bluetooth"; tint: #38bdf8; }
+            Text {
+                x: 72px;
+                y: 30px;
+                text: "Set up a phone again?";
+                color: #ffffff;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                x: 28px;
+                y: 80px;
+                width: 404px;
+                text: "Pair a phone and choose the time zone and weather city again. Your widgets, apps and wallpaper stay as they are.";
+                color: #ffffffb3;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            for ans[k] in [
+                { label: "Set up", hint: "Click the dial", yes: true },
+                { label: "Cancel", hint: "Press Back", yes: false },
+            ]: Rectangle {
+                x: 28px + k * 208px;
+                y: 160px;
+                width: 196px;
+                height: 64px;
+                border-radius: 16px;
+                background: ans.yes ? #38bdf8 : #ffffff1f;
+                Text {
+                    y: 11px;
+                    width: parent.width;
+                    text: ans.label;
+                    color: ans.yes ? #08121e : #ffffff;
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    y: 36px;
+                    width: parent.width;
+                    text: ans.hint;
+                    color: ans.yes ? #08121ecc : #ffffff99;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.setup_confirm_answer(ans.yes); }
+                }
+            }
+        }
+    }
+
+    // (Toast is drawn above the drawers and Control Center so messages stay visible.)
+    // Animated Toast notification pill (slides up & fades smoothly)
+    Rectangle {
+        x: 230px;
+        y: root.toast_text != "" ? 354px : 382px;
+        width: 340px;
+        height: 28px;
+        border-radius: 14px;
+        background: #0f172aee;
+        border-width: 1px;
+        border-color: #38bdf888;
+        opacity: root.toast_text != "" ? 1.0 : 0.0;
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate opacity { duration: 160ms; easing: ease-out; }
+
+        Text {
+            text: root.toast_text;
+            color: #e0f2fe;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
 
@@ -1120,14 +2263,27 @@ export component SuperbirdShell inherits Window {
                 border-width: 1px;
                 border-color: #f9731644;
 
-                Text {
-                    text: (root.standby_playing ? "▶ " : "❚❚ ") + root.standby_track + " · " + root.standby_artist;
-                    color: #fdba74;
-                    font-size: 14px;
-                    font-weight: 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    overflow: elide;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 8px;
+                    alignment: center;
+
+                    SbIcon {
+                        y: 14px;
+                        width: 16px;
+                        height: 16px;
+                        name: root.standby_playing ? "play" : "pause";
+                        tint: #fdba74;
+                    }
+                    Text {
+                        text: root.standby_track + " · " + root.standby_artist;
+                        color: #fdba74;
+                        font-size: 14px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
             }
         }

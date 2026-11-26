@@ -1,0 +1,20 @@
+# ThingOS: hardware buttons and the rotary dial belong to superbirdd only.
+#
+# superbirdd reads these evdev nodes directly, runs the short/long/double-press
+# state machine, and forwards semantic events to superbird-shell over IPC.
+# If libinput also claimed them, Weston would deliver the same presses to the
+# focused client as keyboard (KEY_1..4, Enter, Esc, M) and scroll events, and
+# every button would fire twice in the shell.
+#
+# Names come from meson-g12a-superbird.dts in meta-superbird: the button cluster
+# is a gpio-keys-polled node and the scroll wheel is a rotary-encoder node named
+# "rotary". This rule sorts after meta-superbird's 61-superbird-rotary.rules,
+# which tags the dial as a mouse so libinput would otherwise pick it up.
+#
+# The touchscreen (tlsc6x) is untouched and keeps flowing through Weston.
+
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="gpio-keys-polled", \
+    ENV{LIBINPUT_IGNORE_DEVICE}="1"
+
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="rotary", \
+    ENV{LIBINPUT_IGNORE_DEVICE}="1"

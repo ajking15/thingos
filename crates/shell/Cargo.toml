@@ -10,9 +10,14 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
+libc.workspace = true
+qrcodegen.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-slint.workspace = true
+# unstable-winit-030: window event hook used to report touch activity (src/activity.rs).
+# The API follows winit 0.30 and may change on a Slint upgrade.
+slint = { workspace = true, features = ["unstable-winit-030"] }
 superbird-protocol.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true

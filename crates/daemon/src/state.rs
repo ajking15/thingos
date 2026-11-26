@@ -39,7 +39,8 @@ pub struct Config {
     /// Optional monorepo `packages/apps` dir scanned as a fallback for un-installed dev apps.
     pub dev_apps_dir: Option<PathBuf>,
     /// When set, `POST /api/apps/install` and `DELETE /api/apps/:id` require `Authorization: Bearer <token>`.
-    pub install_token: Option<String>,
+    /// Bearer token for privileged endpoints (`auth.rs`); `None` only with `SUPERBIRD_AUTH=off`.
+    pub admin_token: Option<String>,
     pub max_bundle_bytes: usize,
     /// Base URL used for launching web apps (`<base>/apps/<id>/<entry>`).
     pub app_base_url: String,
@@ -62,12 +63,14 @@ impl Config {
             Ok(v) => Some(PathBuf::from(v)),
             Err(_) => Some(PathBuf::from("./packages/apps")).filter(|p| p.is_dir()),
         };
+        let apps_dir = std::env::var("SUPERBIRD_APPS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("./data/apps"));
+        let admin_token = crate::auth::resolve(&apps_dir);
         Self {
-            apps_dir: std::env::var("SUPERBIRD_APPS_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("./data/apps")),
+            apps_dir,
             dev_apps_dir,
-            install_token: std::env::var("SUPERBIRD_INSTALL_TOKEN").ok().filter(|t| !t.is_empty()),
+            admin_token,
             max_bundle_bytes: std::env::var("SUPERBIRD_MAX_BUNDLE_MB")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
@@ -81,6 +84,7 @@ impl Config {
     }
 }
 
+#[derive(Clone)]
 pub struct ActiveWidget {
     pub app_id: Uuid,
     pub widget_id: String,
@@ -96,6 +100,14 @@ pub struct DaemonState {
     pub last_psi: Option<MemoryPressure>,
     pub media: MediaState,
     pub widgets: HashMap<String, ActiveWidget>,
+    /// Current network link, refreshed by the 1 Hz watchdog.
+    pub network: superbird_protocol::NetworkLink,
+    /// Per-slice memory, refreshed by the 1 Hz watchdog.
+    pub slices: crate::lifecycle::psi::SliceMemory,
+    /// Same controller as `AppState::display`; read synchronously for `display_on`.
+    pub display: Arc<DisplayController>,
+    /// Live weather / next agenda item / clock text (see `today.rs`).
+    pub today: crate::today::Today,
 }
 
 /// Cheaply clonable handle shared by every HTTP/WebSocket handler.
@@ -111,6 +123,10 @@ pub struct AppState {
     pub display: Arc<DisplayController>,
     pub ota: Arc<OtaManager>,
     pub cast: Arc<CastManager>,
+    /// First-boot phone setup (see `onboarding.rs`).
+    pub onboarding: Arc<crate::onboarding::Onboarding>,
+    /// Push-to-talk voice assistant over Bluetooth hands-free (see `voice/mod.rs`).
+    pub voice: Arc<crate::voice::Voice>,
 }
 
 impl AppState {
@@ -128,7 +144,10 @@ impl AppState {
         );
         let mem = read_proc_meminfo();
         let initial_brightness = 90;
+        let display = DisplayController::discover_default(initial_brightness);
         let inner = Arc::new(Mutex::new(DaemonState {
+            display: display.clone(),
+            today: crate::today::Today::default(),
             lifecycle: AppLifecycleManager::new(),
             brightness_pct: initial_brightness,
             ram_used_mb: mem.map(|m| m.used_mb).unwrap_or(118),
@@ -139,18 +158,36 @@ impl AppState {
                 artist: "Tycho".into(),
                 album: "Epoch".into(),
                 artwork_path: None,
+                artwork_file: None,
                 is_playing: true,
                 position_ms: 94_000,
                 duration_ms: 248_000,
                 volume_pct: 68,
             },
             widgets,
+            network: crate::hardware::network::current_link(),
+            slices: crate::lifecycle::psi::read_slice_memory(),
         }));
         let spotify_cfg = SpotifyConfig::from_env(&config.app_base_url);
-        let media_bridge = MediaBridge::start(spotify_cfg, inner.clone(), events.clone());
-        let display = DisplayController::discover_default(initial_brightness);
+        let media_bridge = MediaBridge::start(
+            spotify_cfg,
+            config.apps_dir.join(".artwork-cache"),
+            inner.clone(),
+            events.clone(),
+        );
         let ota = OtaManager::discover_default();
         let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
+        // State lives next to an `apps` dir (/var/lib/thingos on device, ./data in host dev);
+        // any other apps dir (e.g. a test temp dir) keeps it inside, never in a shared parent.
+        let state_dir = crate::auth::state_dir(&config.apps_dir);
+        let port = config
+            .bind_addr
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(8891);
+        let onboarding = Arc::new(crate::onboarding::Onboarding::new(&state_dir, port, events.clone()));
+        let voice = crate::voice::Voice::new(events.clone());
         Self {
             inner,
             events,
@@ -161,7 +198,42 @@ impl AppState {
             display,
             ota,
             cast,
+            onboarding,
+            voice,
         }
+    }
+
+    /// An app asked to run phone setup again: bring the home screen forward (pausing the
+    /// app) and ask the shell to confirm on the device. Returns `false` if refused (setup
+    /// already running, or asked within the last 10 s).
+    pub async fn request_setup_restart(&self) -> bool {
+        if !self.onboarding.request_restart().await {
+            return false;
+        }
+        let status = {
+            let mut st = self.inner.lock().await;
+            let _ = st.lifecycle.freeze_active().await;
+            status_of(&st, self.media_bridge.avrcp.is_connected())
+        };
+        self.emit(DaemonEvent::SystemStatus(status));
+        self.emit(DaemonEvent::SetupRestartRequested);
+        true
+    }
+
+    /// Keeps the shell's onboarding screen current (network up/down, phone paired) and, on
+    /// Linux, runs the Bluetooth pairing agent and tethering (`hardware::bt_setup`).
+    pub fn start_onboarding(&self) {
+        #[cfg(target_os = "linux")]
+        crate::hardware::bt_setup::spawn(self.clone());
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                let network = state.inner.lock().await.network;
+                state.onboarding.publish(network).await;
+            }
+        });
     }
 
     /// Starts the Linux hardware drivers (evdev input FSM, backlight auto-dim/sleep watchdog,
@@ -271,6 +343,19 @@ impl AppState {
                 let mut ticker = tokio::time::interval(cfg.poll_interval);
                 loop {
                     ticker.tick().await;
+
+                    // Network link changes (phone tether up/down, USB cable) update the top bar.
+                    let link = crate::hardware::network::current_link();
+                    {
+                        let mut st = state.inner.lock().await;
+                        if st.network != link {
+                            st.network = link;
+                            let status = status_of(&st, state.media_bridge.avrcp.is_connected());
+                            drop(st);
+                            state.emit(DaemonEvent::SystemStatus(status));
+                        }
+                    }
+
                     let mem = read_proc_meminfo();
                     let psi = read_proc_psi();
                     if mem.is_none() && psi.is_none() {
@@ -283,6 +368,7 @@ impl AppState {
                         st.ram_used_mb = m.used_mb;
                         st.ram_total_mb = m.total_mb;
                     }
+                    st.slices = crate::lifecycle::psi::read_slice_memory();
                     st.last_psi = psi;
 
                     let mut evicted_msg: Option<&'static str> = None;
@@ -367,6 +453,10 @@ impl AppState {
             DaemonEvent::AppsChanged { apps },
             DaemonEvent::MediaUpdated(st.media.clone()),
             DaemonEvent::SystemStatus(status_of(&st, bt)),
+            st.today.weather_event(),
+            st.today.agenda_event(),
+            DaemonEvent::OnboardingUpdated(self.onboarding.state(st.network).await),
+            DaemonEvent::VoiceUpdated(self.voice.state().await),
         ];
         let ids: Vec<String> = st.widgets.keys().cloned().collect();
         for id in ids {
@@ -380,7 +470,16 @@ impl AppState {
     /// Renders a widget instance in a fresh 2 MiB QuickJS isolate. Never fails: render errors
     /// produce a native error tree so the shell can show what went wrong.
     fn render_locked(&self, st: &mut DaemonState, instance_id: &str) -> Option<WidgetSnapshot> {
-        let active = st.widgets.get(instance_id)?;
+        let stored = st.widgets.get(instance_id)?;
+        // First-party widgets (Weather, Calendar) render with live data merged into their state.
+        let mut live = stored.clone();
+        if let (Some(extra), Some(obj)) = (
+            crate::today::widget_live_state(stored.app_id, &st.today),
+            live.state.as_object_mut(),
+        ) {
+            obj.extend(extra);
+        }
+        let active = &live;
         let tree = match self.render_tree(active) {
             Ok(tree) => tree,
             Err(err) => {
@@ -550,6 +649,47 @@ impl AppState {
                 self.emit(DaemonEvent::SystemStatus(status));
                 return;
             }
+            ShellCommand::ConfirmPairing { accept } => {
+                drop(st);
+                self.onboarding.answer_pairing(accept).await;
+                return;
+            }
+            ShellCommand::VoiceStart => {
+                drop(st);
+                self.voice.start().await;
+                return;
+            }
+            ShellCommand::VoiceStop => {
+                drop(st);
+                self.voice.stop().await;
+                return;
+            }
+            ShellCommand::RestartOnboarding => {
+                let network = st.network;
+                drop(st);
+                self.onboarding.restart(network).await;
+                return;
+            }
+            ShellCommand::SkipOnboarding => {
+                let network = st.network;
+                drop(st);
+                self.onboarding.complete(network).await;
+                return;
+            }
+            ShellCommand::UserActivity => {
+                drop(st);
+                // Resets the idle timer; only report status if the screen actually woke.
+                if self.display.wake().await {
+                    let pct = self.display.status().await.current_brightness_pct;
+                    let status = {
+                        let mut st = self.inner.lock().await;
+                        st.brightness_pct = pct;
+                        status_of(&st, self.media_bridge.avrcp.is_connected())
+                    };
+                    self.emit(DaemonEvent::SystemStatus(status));
+                }
+                return;
+            }
             ShellCommand::WakeDisplay => {
                 drop(st);
                 self.display.wake().await;
@@ -589,10 +729,14 @@ impl AppState {
 fn status_of(st: &DaemonState, bluetooth_connected: bool) -> SystemStatus {
     SystemStatus {
         brightness_pct: st.brightness_pct,
-        wifi_connected: true,
+        display_on: !st.display.is_asleep(),
+        network: st.network,
         bluetooth_connected,
         ram_used_mb: st.ram_used_mb,
         ram_total_mb: st.ram_total_mb,
+        ram_daemon_mb: st.slices.daemon_mb,
+        ram_shell_mb: st.slices.shell_mb,
+        ram_app_mb: st.slices.app_mb,
         active_slot: "A".into(),
         active_app_id: st.lifecycle.active_app(),
         app_frozen: st.lifecycle.is_frozen(),

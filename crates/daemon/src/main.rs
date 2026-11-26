@@ -1,12 +1,16 @@
+mod auth;
 mod cgroup;
 mod hardware;
 mod input;
 mod installer;
 mod lifecycle;
 mod media;
+mod onboarding;
 mod ota;
 mod server;
 mod state;
+mod today;
+mod voice;
 
 use anyhow::{Context, Result};
 use superbird_protocol::WidgetSize;
@@ -38,8 +42,8 @@ async fn main() -> Result<()> {
         )
         .context("QuickJS widget sandbox self-test failed")?;
 
-    if config.install_token.is_none() && !config.bind_addr.starts_with("127.") && !config.bind_addr.starts_with("localhost") {
-        warn!(addr = %config.bind_addr, "Install endpoint is exposed without SUPERBIRD_INSTALL_TOKEN");
+    if config.admin_token.is_none() && !config.bind_addr.starts_with("127.") && !config.bind_addr.starts_with("localhost") {
+        warn!(addr = %config.bind_addr, "Admin endpoints are exposed with SUPERBIRD_AUTH=off");
     }
 
     let listener = TcpListener::bind(&config.bind_addr)
@@ -71,6 +75,8 @@ async fn main() -> Result<()> {
         warn!(%err, "Failed confirming A/B OTA boot health");
     }
     state.start_hardware_services();
+    today::spawn(state.clone());
+    state.start_onboarding();
 
     if let Some(app_listener) = app_listener {
         let app_router = server::app_runtime_router(state.clone());

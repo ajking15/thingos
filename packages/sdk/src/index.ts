@@ -29,16 +29,24 @@ export interface MediaState {
   track_title: string;
   artist: string;
   album: string;
+  /** Artwork as reported by the source (for Spotify, an HTTPS image URL). */
   artwork_path: string | null;
+  /** Daemon-local cached copy of the artwork (used by the native shell). */
+  artwork_file?: string;
   is_playing: boolean;
   position_ms: number;
   duration_ms: number;
   volume_pct: number;
 }
 
+/** How the device reaches the network. The Car Thing has no Wi-Fi radio. */
+export type NetworkLink = "bt_pan" | "usb" | "wifi" | "other" | "offline";
+
 export interface SystemStatus {
   brightness_pct: number;
-  wifi_connected: boolean;
+  /** False while the backlight is off (auto-sleep or Sleep). */
+  display_on: boolean;
+  network: NetworkLink;
   bluetooth_connected: boolean;
   ram_used_mb: number;
   ram_total_mb: number;

@@ -130,10 +130,23 @@ globalThis.renderWidget = (state, size) => ({
 - `icon`: `{ type: "icon", name: string, color?: WidgetColor }`
 - `progress`: `{ type: "progress", value: number (0..1), color?: WidgetColor }`
 - `toggle`: `{ type: "toggle", icon: string, active: boolean, action: string }`
-- `button`: `{ type: "button", label: string, action: string }`
+- `button`: `{ type: "button", label?: string, icon?: string, action: string }` (icon-only buttons render as a compact square)
+- `artwork`: `{ type: "artwork", size?: number }`: square album art of the track currently playing (default 64 px; a placeholder tile when nothing has art). It takes no path, so widgets cannot point the shell at arbitrary files.
 - `spacer`: `{ type: "spacer" }`
 
-Users can add, move, resize, and remove your widget directly on the homescreen by entering **Edit Mode** (long-press the **Rotary Dial**, long-press **Top Button 4**, or tap **Edit** in the top bar).
+### Icons
+Icons are bundled SVGs rendered natively and tinted with the node's color. Supported names
+(`IconName` in `packages/widget-sdk/index.ts`):
+
+`bluetooth` `bulb` `calendar` `cast` `check` `clock` `close` `cloud` `cloud-sun` `dot` `fan`
+`globe` `grid` `heart` `home` `lock` `mic` `minus` `move` `music` `next` `pause` `play` `plus` `power`
+`prev` `rain` `resize` `settings` `snow` `star` `sun` `thermometer` `unlock` `usb` `volume`
+`volume-off` `wifi`
+
+Common aliases also work (`light`/`lamp` → `bulb`, `weather` → `cloud-sun`, `previous` → `prev`,
+`gear` → `settings`, `mute` → `volume-off`, …). An unknown name renders its first letter.
+
+Users can add, move, resize, and remove your widget directly on the homescreen by entering **Edit Mode** (long-press **Top Button 4**, or tap **Edit** in the top bar; long-pressing the dial starts the voice assistant).
 
 ---
 
