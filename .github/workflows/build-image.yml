@@ -61,6 +61,26 @@ jobs:
           PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
         run: cargo build --release --target aarch64-unknown-linux-gnu -p superbird-daemon -p superbird-shell
 
+      # The binaries are built against Ubuntu's arm64 libraries but run on the Yocto image.
+      # A shared library the image lacks, or names differently (Ubuntu libbz2.so.1.0 vs Yocto
+      # libbz2.so.1), makes the program exit before main with nothing on screen, so check
+      # every DT_NEEDED entry against the libraries the image ships under the same name.
+      - name: Check binaries only need libraries the image provides
+        run: |
+          allowed='^(libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-aarch64\.so\.1|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libz\.so\.1|libfontconfig\.so\.1|libfreetype\.so\.6|libxkbcommon\.so\.0|libwayland-(client|cursor|egl)\.so\.[01]|libEGL\.so\.1|libGLESv2\.so\.2)$'
+          status=0
+          for bin in superbirdd superbird-shell; do
+            needed=$(aarch64-linux-gnu-readelf -d "target/aarch64-unknown-linux-gnu/release/$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+            echo "$bin needs: $(echo $needed)"
+            for lib in $needed; do
+              if ! echo "$lib" | grep -Eq "$allowed"; then
+                echo "::error::$bin links $lib, which the ThingOS image does not provide under that name. Build that dependency statically or drop it."
+                status=1
+              fi
+            done
+          done
+          exit $status
+
       - name: Upload aarch64 binaries + .ctapp bundles
         uses: actions/upload-artifact@v4
         with:

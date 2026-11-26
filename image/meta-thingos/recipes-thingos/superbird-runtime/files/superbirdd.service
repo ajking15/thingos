@@ -2,6 +2,9 @@
 Description=ThingOS System Daemon (superbirdd)
 After=local-fs.target bluetooth.service
 Wants=bluetooth.service
+# Every button and the dial reach the shell only through superbirdd, so never stop retrying
+# (the default gives up after 5 fast failures and leaves the device with no input).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -19,7 +22,7 @@ Environment=WAYLAND_DISPLAY=wayland-0
 ExecStartPre=/bin/mkdir -p /var/lib/thingos/apps /run/superbird
 ExecStart=/usr/bin/superbirdd
 Restart=always
-RestartSec=1
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
