@@ -584,6 +584,9 @@ export component SuperbirdShell inherits Window {
     // Keyboard & hardware-dial simulation shortcuts
     FocusScope {
         key-pressed(event) => {
+            if (!root.dev_keys) {
+                return reject;
+            }
             if (root.setup_confirm_visible) {
                 if (event.text == Key.Return) { root.setup_confirm_answer(true); return accept; }
                 if (event.text == Key.Escape) { root.setup_confirm_answer(false); return accept; }
@@ -594,8 +597,6 @@ export component SuperbirdShell inherits Window {
                 if (root.onboarding_passkey != "" && event.text == Key.Escape) { root.onboarding_answer(false); return accept; }
                 if (event.text == "k" || event.text == "K") { root.onboarding_skip(); return accept; }
                 return accept;
-            if (!root.dev_keys) {
-                return reject;
             }
             if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
                 root.dial_spin(1);
