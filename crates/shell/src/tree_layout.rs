@@ -13,6 +13,8 @@ pub const TOGGLE_W: f32 = 56.0;
 pub const TOGGLE_H: f32 = 32.0;
 pub const BUTTON_H: f32 = 32.0;
 pub const BUTTON_PAD_X: f32 = 14.0;
+/// Icon size inside a button (must match the Slint `WidgetTreeView` button rendering).
+pub const BUTTON_ICON: f32 = 16.0;
 pub const PROGRESS_H: f32 = 6.0;
 pub const PROGRESS_MIN_W: f32 = 48.0;
 
@@ -34,8 +36,11 @@ pub struct Prim {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// Text value, button label, or resolved icon glyph.
+    /// Text value, button label, or the fallback letter for an unknown icon name.
     pub text: String,
+    /// Canonical bundled icon id (see [`icon_id`]); empty when the primitive has no
+    /// icon or the requested name is unknown.
+    pub icon: String,
     pub color: WidgetColor,
     pub style: WidgetTextStyle,
     pub value: f32,
@@ -52,6 +57,7 @@ impl Prim {
             w: w.max(0.0),
             h: h.max(0.0),
             text: String::new(),
+            icon: String::new(),
             color: WidgetColor::Primary,
             style: WidgetTextStyle::Body,
             value: 0.0,
@@ -95,43 +101,54 @@ fn text_width(value: &str, style: WidgetTextStyle) -> f32 {
     (value.chars().count() as f32 * font_size(style) * factor).ceil()
 }
 
-/// Maps WidgetKit-style icon names to glyphs available in common system fonts.
-pub fn icon_glyph(name: &str) -> String {
-    let glyph = match name {
-        "bulb" | "light" | "lights" | "lamp" => "✺",
-        "sun" | "brightness" => "☀",
-        "cloud" => "☁",
-        "cloud-sun" | "weather" => "☁",
-        "rain" | "umbrella" => "☂",
-        "snow" => "❄",
-        "play" => "▶",
-        "pause" => "❚❚",
-        "next" => "▶▶",
-        "prev" | "previous" => "◀◀",
-        "music" | "note" => "♫",
-        "heart" => "♥",
-        "star" => "★",
-        "check" => "✓",
-        "close" | "x" => "✕",
-        "plus" | "add" => "+",
-        "minus" => "−",
-        "home" | "house" => "⌂",
-        "power" => "⏻",
-        "temp" | "thermostat" => "°",
-        "clock" | "time" => "◷",
-        "fan" => "✣",
-        "lock" => "■",
-        "unlock" => "□",
-        "dot" => "●",
-        _ => "",
+/// Every icon bundled in `ui/icons/<id>.svg`. Must match the `SbIcon` component in
+/// `ui/main.slint` and `IconName` in `packages/widget-sdk/index.ts`.
+pub const ICON_IDS: [&str; 35] = [
+    "bluetooth", "bulb", "calendar", "cast", "check", "clock", "close", "cloud", "cloud-sun",
+    "dot", "fan", "grid", "heart", "home", "lock", "minus", "move", "music", "next", "pause",
+    "play", "plus", "power", "prev", "rain", "resize", "settings", "snow", "star", "sun",
+    "thermometer", "unlock", "volume", "volume-off", "wifi",
+];
+
+/// Resolves a WidgetKit-style icon name (including common aliases) to a bundled icon id.
+pub fn icon_id(name: &str) -> Option<&'static str> {
+    let canonical = match name.trim().to_ascii_lowercase().as_str() {
+        "light" | "lights" | "lamp" | "bulb" => "bulb",
+        "brightness" | "sun" => "sun",
+        "weather" | "cloud-sun" | "partly-cloudy" => "cloud-sun",
+        "umbrella" | "rain" => "rain",
+        "previous" | "prev" | "back" => "prev",
+        "next" | "skip" | "forward" => "next",
+        "note" | "music" => "music",
+        "x" | "close" => "close",
+        "add" | "plus" => "plus",
+        "house" | "home" => "home",
+        "temp" | "thermostat" | "thermometer" => "thermometer",
+        "time" | "clock" => "clock",
+        "apps" | "grid" => "grid",
+        "gear" | "settings" | "sliders" => "settings",
+        "volume-mute" | "mute" | "volume-off" => "volume-off",
+        "speaker" | "volume" => "volume",
+        "date" | "calendar" => "calendar",
+        other => return ICON_IDS.iter().copied().find(|id| *id == other),
     };
-    if glyph.is_empty() {
-        name.chars()
-            .next()
-            .map(|c| c.to_uppercase().collect())
-            .unwrap_or_else(|| "•".into())
-    } else {
-        glyph.into()
+    Some(canonical)
+}
+
+/// Letter shown when an icon name is not in the bundled set, so a widget that asks
+/// for an unknown icon still renders something readable instead of a blank.
+pub fn icon_fallback(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".into())
+}
+
+fn set_icon(p: &mut Prim, name: &str) {
+    match icon_id(name) {
+        Some(id) => p.icon = id.into(),
+        None => p.text = icon_fallback(name),
     }
 }
 
@@ -163,10 +180,17 @@ fn measure(node: &WidgetNode) -> (f32, f32) {
         WidgetNode::Icon { .. } => (ICON_SIZE, ICON_SIZE),
         WidgetNode::Progress { .. } => (PROGRESS_MIN_W, PROGRESS_H),
         WidgetNode::Toggle { .. } => (TOGGLE_W, TOGGLE_H),
-        WidgetNode::Button { label, .. } => (
-            text_width(label, WidgetTextStyle::Body) + 2.0 * BUTTON_PAD_X,
-            BUTTON_H,
-        ),
+        WidgetNode::Button { label, icon, .. } => {
+            let has_icon = icon.as_deref().is_some_and(|i| !i.is_empty());
+            let w = match (has_icon, label.is_empty()) {
+                (true, true) => BUTTON_H,
+                (true, false) => {
+                    text_width(label, WidgetTextStyle::Body) + 2.0 * BUTTON_PAD_X + BUTTON_ICON + 6.0
+                }
+                (false, _) => text_width(label, WidgetTextStyle::Body) + 2.0 * BUTTON_PAD_X,
+            };
+            (w, BUTTON_H)
+        }
         WidgetNode::Spacer => (0.0, 0.0),
     }
 }
@@ -218,7 +242,7 @@ fn place(node: &WidgetNode, x: f32, y: f32, w: f32, h: f32, root: bool, out: &mu
         }
         WidgetNode::Icon { name, color } => {
             let mut p = Prim::new(PrimKind::Icon, x, y, w, h);
-            p.text = icon_glyph(name);
+            set_icon(&mut p, name);
             p.color = *color;
             p.style = WidgetTextStyle::Title;
             out.push(p);
@@ -235,16 +259,28 @@ fn place(node: &WidgetNode, x: f32, y: f32, w: f32, h: f32, root: bool, out: &mu
             action,
         } => {
             let mut p = Prim::new(PrimKind::Toggle, x, y, w, h);
-            p.text = icon_glyph(icon);
+            set_icon(&mut p, icon);
             p.color = toggle_color(icon);
             p.style = WidgetTextStyle::Caption;
             p.active = *active;
             p.action = action.clone();
             out.push(p);
         }
-        WidgetNode::Button { label, action } => {
+        WidgetNode::Button {
+            label,
+            icon,
+            action,
+        } => {
             let mut p = Prim::new(PrimKind::Button, x, y, w, h);
             p.text = label.clone();
+            if let Some(name) = icon.as_deref().filter(|n| !n.is_empty()) {
+                match icon_id(name) {
+                    Some(id) => p.icon = id.into(),
+                    // Unknown icon on an icon-only button: show its letter as the label.
+                    None if label.is_empty() => p.text = icon_fallback(name),
+                    None => {}
+                }
+            }
             p.style = WidgetTextStyle::Body;
             p.action = action.clone();
             out.push(p);
@@ -440,7 +476,8 @@ mod tests {
         let prims = layout(&tree, 300.0, 100.0);
         let icon = prims.iter().find(|p| p.kind == PrimKind::Icon).unwrap();
         let bar = prims.iter().find(|p| p.kind == PrimKind::Progress).unwrap();
-        assert_eq!(icon.text, "♫");
+        assert_eq!(icon.icon, "music");
+        assert!(icon.text.is_empty());
         assert_eq!(icon.y + icon.h, 100.0, "spacer pushes last row to the bottom");
         assert_eq!(bar.x, ICON_SIZE + 10.0);
         assert_eq!(bar.x + bar.w, 300.0);
@@ -448,8 +485,65 @@ mod tests {
     }
 
     #[test]
+    fn icon_names_and_aliases_resolve_to_bundled_ids() {
+        assert_eq!(icon_id("bulb"), Some("bulb"));
+        assert_eq!(icon_id("Light"), Some("bulb"));
+        assert_eq!(icon_id("weather"), Some("cloud-sun"));
+        assert_eq!(icon_id("volume-mute"), Some("volume-off"));
+        assert_eq!(icon_id("garage"), None);
+        for id in ICON_IDS {
+            assert_eq!(icon_id(id), Some(id), "{id} must resolve to itself");
+        }
+    }
+
+    #[test]
+    fn every_icon_id_has_an_svg() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/icons");
+        for id in ICON_IDS {
+            assert!(dir.join(format!("{id}.svg")).is_file(), "missing ui/icons/{id}.svg");
+        }
+        let svgs = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(svgs, ICON_IDS.len(), "ui/icons has SVGs not listed in ICON_IDS");
+    }
+
+    #[test]
+    fn every_icon_id_is_wired_in_slint() {
+        let slint = include_str!("../ui/main.slint");
+        for id in ICON_IDS {
+            assert!(
+                slint.contains(&format!("@image-url(\"icons/{id}.svg\")")),
+                "SbIcon in main.slint does not map {id}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_icons_fall_back_to_initial() {
-        assert_eq!(icon_glyph("garage"), "G");
-        assert_eq!(icon_glyph(""), "•");
+        let tree = WidgetNode::Toggle {
+            icon: "garage".into(),
+            active: false,
+            action: "open".into(),
+        };
+        let prims = layout(&tree, 100.0, 40.0);
+        assert_eq!(prims[0].icon, "");
+        assert_eq!(prims[0].text, "G");
+        assert_eq!(icon_fallback("  "), "?");
+    }
+
+    #[test]
+    fn icon_only_button_is_square() {
+        let tree = WidgetNode::Row {
+            gap: 0,
+            space_between: false,
+            children: vec![WidgetNode::Button {
+                label: String::new(),
+                icon: Some("next".into()),
+                action: "media.next".into(),
+            }],
+        };
+        let prims = layout(&tree, 200.0, 40.0);
+        assert_eq!(prims[0].w, BUTTON_H);
+        assert_eq!(prims[0].icon, "next");
+        assert!(prims[0].text.is_empty());
     }
 }
