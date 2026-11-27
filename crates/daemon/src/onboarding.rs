@@ -308,6 +308,12 @@ impl Onboarding {
         self.inner.lock().await.detected.clone()
     }
 
+    /// (device being paired, last pairing error), for Settings → Bluetooth.
+    pub async fn pairing_status(&self) -> (Option<String>, Option<String>) {
+        let g = self.inner.lock().await;
+        (g.pairing_with.clone(), g.pair_error.clone())
+    }
+
     pub async fn is_pairing(&self) -> bool {
         self.inner.lock().await.pairing_with.is_some()
     }

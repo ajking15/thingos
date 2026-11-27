@@ -15,11 +15,11 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use superbird_protocol::NetworkLink;
+use superbird_protocol::{BluetoothState, NetworkLink};
 use tracing::{debug, info, warn};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::bt_devices::{choose_phone, class_is_phone, nearby_phones, should_try_pan, BtDevice};
+use super::bt_devices::{choose_phone, class_is_phone, nearby_phones, settings_devices, should_try_pan, BtDevice};
 use crate::state::AppState;
 
 const AGENT_PATH: &str = "/org/thingos/agent";
@@ -39,6 +39,16 @@ enum AgentError {
 
 struct Agent {
     state: AppState,
+}
+
+impl Agent {
+    /// New pairings are accepted during setup, while the user is pairing from this device,
+    /// or while Settings → Bluetooth is open.
+    async fn pairing_open(&self) -> bool {
+        !self.state.onboarding.is_done().await
+            || self.state.onboarding.is_pairing().await
+            || self.state.bt.scan_requested().await
+    }
 }
 
 #[zbus::interface(name = "org.bluez.Agent1")]
@@ -61,8 +71,8 @@ impl Agent {
 
     /// Numeric comparison: show the passkey and wait for the dial click (or Back).
     async fn request_confirmation(&self, device: OwnedObjectPath, passkey: u32) -> Result<(), AgentError> {
-        if self.state.onboarding.is_done().await {
-            return Err(AgentError::Rejected("Pairing is only open during setup".into()));
+        if !self.pairing_open().await {
+            return Err(AgentError::Rejected("Pairing is only open during setup or from Settings".into()));
         }
         info!(device = %device.as_str(), "Pairing request; showing passkey");
         let network = self.state.inner.lock().await.network;
@@ -75,10 +85,10 @@ impl Agent {
 
     /// "Just works" pairing (no passkey): only accepted while setup is pending.
     async fn request_authorization(&self, _device: OwnedObjectPath) -> Result<(), AgentError> {
-        if self.state.onboarding.is_done().await {
-            Err(AgentError::Rejected("Pairing is only open during setup".into()))
-        } else {
+        if self.pairing_open().await {
             Ok(())
+        } else {
+            Err(AgentError::Rejected("Pairing is only open during setup or from Settings".into()))
         }
     }
 
@@ -97,16 +107,58 @@ async fn set_prop(conn: &zbus::Connection, path: &str, iface: &str, name: &str, 
     props.call::<_, _, ()>("Set", &(iface, name, value)).await
 }
 
-/// Adapter name/power, and discoverable + pairable only while setup is pending.
-async fn configure_adapter(conn: &zbus::Connection, name: &str, setup_pending: bool) -> zbus::Result<()> {
+/// Adapter name and power (the user's Settings choice), discoverable + pairable only when
+/// asked (setup pending, or Settings → Bluetooth open).
+async fn configure_adapter(conn: &zbus::Connection, name: &str, powered: bool, discoverable: bool) -> zbus::Result<()> {
     let a = "org.bluez.Adapter1";
-    set_prop(conn, "/org/bluez/hci0", a, "Alias", Value::from(name)).await?;
-    set_prop(conn, "/org/bluez/hci0", a, "Powered", Value::Bool(true)).await?;
-    set_prop(conn, "/org/bluez/hci0", a, "PairableTimeout", Value::U32(0)).await?;
-    set_prop(conn, "/org/bluez/hci0", a, "DiscoverableTimeout", Value::U32(0)).await?;
-    set_prop(conn, "/org/bluez/hci0", a, "Pairable", Value::Bool(setup_pending)).await?;
-    set_prop(conn, "/org/bluez/hci0", a, "Discoverable", Value::Bool(setup_pending)).await?;
+    if !powered {
+        return set_prop(conn, ADAPTER_PATH, a, "Powered", Value::Bool(false)).await;
+    }
+    set_prop(conn, ADAPTER_PATH, a, "Alias", Value::from(name)).await?;
+    set_prop(conn, ADAPTER_PATH, a, "Powered", Value::Bool(true)).await?;
+    set_prop(conn, ADAPTER_PATH, a, "PairableTimeout", Value::U32(0)).await?;
+    set_prop(conn, ADAPTER_PATH, a, "DiscoverableTimeout", Value::U32(0)).await?;
+    set_prop(conn, ADAPTER_PATH, a, "Pairable", Value::Bool(discoverable)).await?;
+    set_prop(conn, ADAPTER_PATH, a, "Discoverable", Value::Bool(discoverable)).await?;
     Ok(())
+}
+
+/// Reconnects a paired device from Settings: a phone's tethering when it offers one, else
+/// its profiles.
+pub async fn connect_device(state: AppState, address: String) {
+    let result: anyhow::Result<String> = async {
+        let conn = zbus::Connection::system().await?;
+        let dev = list_devices(&conn)
+            .await?
+            .into_iter()
+            .find(|d| d.address.eq_ignore_ascii_case(&address))
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
+        if dev.has_network {
+            let net = zbus::Proxy::new(&conn, "org.bluez", dev.path.as_str(), "org.bluez.Network1").await?;
+            net.call::<_, _, String>("Connect", &("nap",)).await?;
+        } else {
+            let d = zbus::Proxy::new(&conn, "org.bluez", dev.path.as_str(), "org.bluez.Device1").await?;
+            d.call::<_, _, ()>("Connect", &()).await?;
+        }
+        Ok(dev.name)
+    }
+    .await;
+    match result {
+        Ok(name) => {
+            info!(%name, "Connected from Settings");
+            state.bt.set_error(None).await;
+        }
+        Err(err) => {
+            warn!(%err, %address, "Connect from Settings failed");
+            let msg = if err.to_string().contains("not found") {
+                "That device is out of range."
+            } else {
+                "Couldn't connect. For internet, turn on Personal Hotspot on the phone."
+            };
+            state.bt.set_error(Some(msg.into())).await;
+        }
+    }
+    state.bt.wake.notify_one();
 }
 
 pub(crate) async fn list_devices(conn: &zbus::Connection) -> zbus::Result<Vec<BtDevice>> {
@@ -266,38 +318,63 @@ async fn run(state: AppState) -> zbus::Result<()> {
     let conn = zbus::Connection::system().await?;
     register_agent(&conn, state.clone()).await?;
     let name = state.onboarding.device_name().to_string();
-    let mut adapter_pending: Option<bool> = None;
+    // (powered, discoverable) last applied to the adapter.
+    let mut adapter: Option<(bool, bool)> = None;
     let mut scanning = false;
     let mut trusted: Option<String> = None;
     let mut last_pan: Option<Instant> = None;
-    let mut tick = tokio::time::interval(Duration::from_secs(3));
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = state.bt.wake.notified() => {}
+        }
         let pending = !state.onboarding.is_done().await;
-        if adapter_pending != Some(pending) {
-            configure_adapter(&conn, &name, pending).await?;
-            info!(%name, discoverable = pending, "Bluetooth adapter configured");
-            adapter_pending = Some(pending);
+        let powered = state.bt.user_powered().await;
+        let settings_open = state.bt.scan_requested().await;
+        // Discoverable during setup, and while Settings → Bluetooth is open.
+        let wanted = (powered, powered && (pending || settings_open));
+        if adapter != Some(wanted) {
+            configure_adapter(&conn, &name, wanted.0, wanted.1).await?;
+            info!(%name, powered = wanted.0, discoverable = wanted.1, "Bluetooth adapter configured");
+            adapter = Some(wanted);
+            if !powered {
+                scanning = false; // powering off ends any scan
+            }
         }
 
         let devices = list_devices(&conn).await?;
-        let phone = choose_phone(&devices).cloned();
+        let phone = if powered { choose_phone(&devices).cloned() } else { None };
         state.onboarding.set_phone(phone.as_ref().map(|p| p.name.clone())).await;
 
-        // Scan for phones only while setup waits for one (scanning slows tethering down).
-        let want_scan = pending && phone.is_none() && !state.onboarding.is_pairing().await;
+        // Scan while setup waits for a phone, or while Settings → Bluetooth is open
+        // (scanning slows tethering down, so never otherwise).
+        let pairing = state.onboarding.is_pairing().await;
+        let want_scan = powered && !pairing && ((pending && phone.is_none()) || settings_open);
         if want_scan != scanning {
             match set_scanning(&conn, want_scan).await {
                 Ok(()) => {
                     scanning = want_scan;
-                    info!(scanning, "Bluetooth phone scan");
+                    info!(scanning, "Bluetooth scan");
                 }
                 Err(err) => warn!(%err, "Could not change Bluetooth scanning"),
             }
         }
         state
             .onboarding
-            .set_nearby(if scanning { nearby_phones(&devices) } else { Vec::new() })
+            .set_nearby(if scanning && pending { nearby_phones(&devices) } else { Vec::new() })
+            .await;
+
+        let (pairing_with, pair_error) = state.onboarding.pairing_status().await;
+        state
+            .bt
+            .update(BluetoothState {
+                powered,
+                scanning,
+                devices: settings_devices(&devices),
+                pairing_with,
+                error: state.bt.error().await.or(pair_error),
+            })
             .await;
 
         if let Some(p) = &phone {
@@ -311,9 +388,10 @@ async fn run(state: AppState) -> zbus::Result<()> {
             }
         }
 
-        let offline = state.inner.lock().await.network == NetworkLink::Offline;
+        // A USB link to a computer isn't internet, so keep trying the phone's hotspot then too.
+        let needs_internet = matches!(state.inner.lock().await.network, NetworkLink::Offline | NetworkLink::Usb);
         let now = Instant::now();
-        if should_try_pan(offline, phone.as_ref(), last_pan, now) {
+        if should_try_pan(needs_internet, phone.as_ref(), last_pan, now) {
             last_pan = Some(now);
             let p = phone.as_ref().expect("checked by should_try_pan");
             let net = zbus::Proxy::new(&conn, "org.bluez", p.path.as_str(), "org.bluez.Network1").await?;

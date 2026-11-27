@@ -198,6 +198,31 @@ pub struct SetupSuggestion {
     pub place: String,
 }
 
+/// Bluetooth radio and nearby devices, for Settings → Bluetooth.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BluetoothState {
+    /// The radio is on (the user can turn it off in Settings).
+    pub powered: bool,
+    /// Scanning for nearby devices (while Settings → Bluetooth is open, or during setup).
+    pub scanning: bool,
+    /// Paired devices, then nearby ones from the scan; connected and phones first.
+    pub devices: Vec<BluetoothDevice>,
+    /// Name of the device being paired right now.
+    pub pairing_with: Option<String>,
+    /// Why the last pairing or connection attempt failed.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BluetoothDevice {
+    /// `AA:BB:CC:DD:EE:FF`.
+    pub address: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub is_phone: bool,
+}
+
 /// A phone seen by the device's Bluetooth scan during setup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NearbyPhone {
@@ -312,6 +337,8 @@ pub enum DaemonEvent {
     SpotifyUpdated(SpotifyLinkState),
     /// Answer to `SpotifyListDevices`.
     SpotifyDevices { devices: Vec<SpotifyDeviceInfo> },
+    /// Bluetooth radio and nearby devices changed (Settings → Bluetooth).
+    BluetoothUpdated(BluetoothState),
     /// First-boot setup progress; `step == Done` once complete.
     OnboardingUpdated(OnboardingState),
     /// Voice assistant session progress and mic level (~10 Hz while listening).
@@ -359,8 +386,16 @@ pub enum ShellCommand {
     UserActivity,
     /// Answer to an on-screen Bluetooth pairing confirmation (passkey match).
     ConfirmPairing { accept: bool },
-    /// Pair with a phone from `OnboardingState::nearby` (the device starts the pairing).
+    /// Pair with a device from `OnboardingState::nearby` or `BluetoothState::devices` (the
+    /// device starts the pairing; both screens show a code to confirm).
     PairPhone { address: String },
+    /// Turn the Bluetooth radio on or off (remembered across restarts).
+    BluetoothSetPower { on: bool },
+    /// Scan for nearby devices while Settings → Bluetooth is open (stops by itself after
+    /// a few minutes). Also makes the device discoverable, so phones can pair from their side.
+    BluetoothScan { on: bool },
+    /// Reconnect a paired device (its tethering, for a phone).
+    BluetoothConnect { address: String },
     /// Finish setup with `OnboardingState::suggestion` (time zone + weather city).
     AcceptSetupSuggestion,
     /// Skip first-boot setup (it can be re-run later).

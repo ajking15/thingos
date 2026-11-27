@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use superbird_protocol::NearbyPhone;
+use superbird_protocol::{BluetoothDevice, NearbyPhone};
 
 /// Most phones listed on the setup screen.
 pub const MAX_NEARBY: usize = 5;
@@ -50,6 +50,29 @@ pub fn nearby_phones(devices: &[BtDevice]) -> Vec<NearbyPhone> {
         .into_iter()
         .take(MAX_NEARBY)
         .map(|d| NearbyPhone { address: d.address.clone(), name: d.name.clone() })
+        .collect()
+}
+
+/// Most devices listed in Settings → Bluetooth.
+pub const MAX_SETTINGS_DEVICES: usize = 8;
+
+/// Devices for Settings → Bluetooth: paired ones, plus named ones the scan sees. Connected
+/// first, then paired, then phones, then by signal.
+pub fn settings_devices(devices: &[BtDevice]) -> Vec<BluetoothDevice> {
+    let mut list: Vec<&BtDevice> = devices
+        .iter()
+        .filter(|d| d.paired || (d.name_known && d.rssi.is_some()))
+        .collect();
+    list.sort_by_key(|d| (std::cmp::Reverse((d.connected, d.paired, d.is_phone)), std::cmp::Reverse(d.rssi)));
+    list.into_iter()
+        .take(MAX_SETTINGS_DEVICES)
+        .map(|d| BluetoothDevice {
+            address: d.address.clone(),
+            name: d.name.clone(),
+            paired: d.paired,
+            connected: d.connected,
+            is_phone: d.is_phone,
+        })
         .collect()
 }
 
@@ -119,6 +142,21 @@ mod tests {
         assert_eq!(names, ["near iPhone", "far iPhone"]);
         let many: Vec<_> = (0..9).map(|i| seen(&format!("phone{i}"), -50 - i)).collect();
         assert_eq!(nearby_phones(&many).len(), MAX_NEARBY);
+    }
+
+    #[test]
+    fn settings_list_puts_connected_and_paired_first() {
+        let seen = |name: &str, rssi: i16| BtDevice { rssi: Some(rssi), ..dev(name, false, false, false) };
+        let devices = vec![
+            BtDevice { is_phone: false, ..seen("speaker", -30) },
+            seen("nearby iPhone", -60),
+            dev("paired, away", true, false, true),
+            dev("my iPhone", true, true, true),
+            BtDevice { name_known: false, ..seen("AA-BB", -20) },
+            dev("unpaired, not seen", false, false, false),
+        ];
+        let names: Vec<_> = settings_devices(&devices).into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["my iPhone", "paired, away", "nearby iPhone", "speaker"]);
     }
 
     #[test]
