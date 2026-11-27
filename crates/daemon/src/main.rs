@@ -1,6 +1,7 @@
 mod auth;
 mod calendar;
 mod cgroup;
+mod geoip;
 mod hardware;
 mod input;
 mod installer;

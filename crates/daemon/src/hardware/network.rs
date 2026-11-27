@@ -69,12 +69,27 @@ pub fn read_ifaces(root: &Path) -> Option<Vec<Iface>> {
 }
 
 /// Current network link. On hosts without sysfs (macOS dev) the host's own network is
-/// assumed to be up and reported as [`NetworkLink::Other`].
+/// assumed to be up and reported as [`NetworkLink::Other`]. `SUPERBIRD_NETWORK`
+/// (`offline`, `usb`, `bt_pan`, `wifi`, `other`) forces it, for testing setup screens.
 pub fn current_link() -> NetworkLink {
+    if let Some(forced) = std::env::var("SUPERBIRD_NETWORK").ok().and_then(|v| forced_link(&v)) {
+        return forced;
+    }
     match read_ifaces(Path::new("/sys/class/net")) {
         Some(ifaces) => classify(&ifaces),
         None => NetworkLink::Other,
     }
+}
+
+fn forced_link(v: &str) -> Option<NetworkLink> {
+    Some(match v.trim() {
+        "offline" => NetworkLink::Offline,
+        "usb" => NetworkLink::Usb,
+        "bt_pan" => NetworkLink::BtPan,
+        "wifi" => NetworkLink::Wifi,
+        "other" => NetworkLink::Other,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

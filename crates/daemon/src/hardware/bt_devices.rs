@@ -3,21 +3,59 @@
 
 use std::time::{Duration, Instant};
 
+use superbird_protocol::NearbyPhone;
+
+/// Most phones listed on the setup screen.
+pub const MAX_NEARBY: usize = 5;
+
 /// One `org.bluez.Device1` object, reduced to what setup needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BtDevice {
     pub path: String,
+    /// `AA:BB:CC:DD:EE:FF`.
+    pub address: String,
+    /// `Name` from the device itself; `None` until its name has been read.
+    pub name_known: bool,
     pub name: String,
+    /// Class of Device says "phone" (BlueZ `Icon == "phone"` or major class 0x02).
+    pub is_phone: bool,
+    /// Signal strength from the current scan; `None` when not seen by it.
+    pub rssi: Option<i16>,
     pub paired: bool,
     pub connected: bool,
     /// Exposes `org.bluez.Network1` (the phone offers tethering / a NAP).
     pub has_network: bool,
 }
 
-/// The phone to use: paired and connected, preferring one that offers tethering.
+/// The phone to use, among paired devices: connected with tethering, then tethering (an
+/// iPhone often drops the link right after pairing; `Network1.Connect` reconnects it), then
+/// any connected one.
 pub fn choose_phone(devices: &[BtDevice]) -> Option<&BtDevice> {
-    let usable = || devices.iter().filter(|d| d.paired && d.connected);
-    usable().find(|d| d.has_network).or_else(|| usable().next())
+    let paired = || devices.iter().filter(|d| d.paired);
+    paired()
+        .find(|d| d.connected && d.has_network)
+        .or_else(|| paired().find(|d| d.has_network))
+        .or_else(|| paired().find(|d| d.connected))
+}
+
+/// Phones to offer on the setup screen: unpaired, seen by the current scan, with a real
+/// name, strongest signal first.
+pub fn nearby_phones(devices: &[BtDevice]) -> Vec<NearbyPhone> {
+    let mut found: Vec<&BtDevice> = devices
+        .iter()
+        .filter(|d| !d.paired && d.is_phone && d.name_known && d.rssi.is_some())
+        .collect();
+    found.sort_by_key(|d| std::cmp::Reverse(d.rssi));
+    found
+        .into_iter()
+        .take(MAX_NEARBY)
+        .map(|d| NearbyPhone { address: d.address.clone(), name: d.name.clone() })
+        .collect()
+}
+
+/// Class of Device major class 0x02 is "Phone".
+pub fn class_is_phone(class: u32) -> bool {
+    (class >> 8) & 0x1f == 0x02
 }
 
 /// Spacing between tethering (`Network1.Connect("nap")`) attempts while offline.
@@ -37,7 +75,11 @@ mod tests {
     fn dev(name: &str, paired: bool, connected: bool, has_network: bool) -> BtDevice {
         BtDevice {
             path: format!("/org/bluez/hci0/dev_{name}"),
+            address: format!("AA:BB:CC:DD:EE:{:02X}", name.len()),
+            name_known: true,
             name: name.into(),
+            is_phone: true,
+            rssi: None,
             paired,
             connected,
             has_network,
@@ -53,8 +95,37 @@ mod tests {
             dev("stranger", false, true, true),
         ];
         assert_eq!(choose_phone(&devices).unwrap().name, "iPhone");
-        assert_eq!(choose_phone(&devices[..2]).unwrap().name, "headphones");
+        assert_eq!(
+            choose_phone(&devices[..2]).unwrap().name,
+            "old-phone",
+            "a paired phone with tethering beats connected headphones; Connect(nap) reconnects it"
+        );
+        assert_eq!(choose_phone(&devices[..1]).unwrap().name, "headphones");
         assert!(choose_phone(&devices[3..]).is_none(), "unpaired devices never count");
+    }
+
+    #[test]
+    fn nearby_lists_unpaired_named_phones_by_signal() {
+        let seen = |name: &str, rssi: i16| BtDevice { rssi: Some(rssi), ..dev(name, false, false, false) };
+        let devices = vec![
+            seen("far iPhone", -80),
+            seen("near iPhone", -40),
+            BtDevice { is_phone: false, ..seen("speaker", -30) },
+            BtDevice { name_known: false, ..seen("AA-BB-CC", -35) },
+            BtDevice { paired: true, ..seen("my old phone", -20) },
+            dev("not in range", false, false, false),
+        ];
+        let names: Vec<_> = nearby_phones(&devices).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["near iPhone", "far iPhone"]);
+        let many: Vec<_> = (0..9).map(|i| seen(&format!("phone{i}"), -50 - i)).collect();
+        assert_eq!(nearby_phones(&many).len(), MAX_NEARBY);
+    }
+
+    #[test]
+    fn phone_class_of_device() {
+        assert!(class_is_phone(0x7a020c), "iPhone: phone / smartphone");
+        assert!(!class_is_phone(0x7c0000), "this device's own class");
+        assert!(!class_is_phone(0x240404), "headset");
     }
 
     #[test]

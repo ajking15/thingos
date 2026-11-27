@@ -4,6 +4,10 @@
 //!   passkey on screen that the user confirms with the dial (see `Onboarding::confirm_pairing`).
 //! - Keeps the adapter named `ThingOS-XXXX`, powered, and discoverable/pairable only while
 //!   setup is pending.
+//! - While setup waits for a phone, scans for nearby phones and lists them on screen. Picking
+//!   one starts pairing from this side (`pair_phone`): iPhones don't list devices like this one
+//!   in Settings → Bluetooth, but they accept pairing started by the other device while their
+//!   Bluetooth settings screen is open, the same way a Mac joins an iPhone's hotspot.
 //! - Marks the paired phone trusted and connects its tethering (`Network1.Connect("nap")`),
 //!   which creates `bnep0`. Address assignment on `bnep*` is the image's job (DHCP via
 //!   systemd-networkd), see docs/IMPLEMENTATION_PLAN.md.
@@ -15,10 +19,13 @@ use superbird_protocol::NetworkLink;
 use tracing::{debug, info, warn};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::bt_devices::{choose_phone, should_try_pan, BtDevice};
+use super::bt_devices::{choose_phone, class_is_phone, nearby_phones, should_try_pan, BtDevice};
 use crate::state::AppState;
 
 const AGENT_PATH: &str = "/org/thingos/agent";
+const ADAPTER_PATH: &str = "/org/bluez/hci0";
+/// How long a device-started pairing may take, including the user confirming on both screens.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
 type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 
 #[derive(Debug, zbus::DBusError)]
@@ -108,17 +115,24 @@ pub(crate) async fn list_devices(conn: &zbus::Connection) -> zbus::Result<Vec<Bt
     let flag = |props: &HashMap<String, OwnedValue>, key: &str| {
         props.get(key).and_then(|v| v.downcast_ref::<bool>().ok()).unwrap_or(false)
     };
+    let text = |props: &HashMap<String, OwnedValue>, key: &str| {
+        props.get(key).and_then(|v| v.downcast_ref::<String>().ok())
+    };
     Ok(objects
         .iter()
         .filter_map(|(path, ifaces)| {
             let dev = ifaces.get("org.bluez.Device1")?;
+            let class = dev.get("Class").and_then(|v| v.downcast_ref::<u32>().ok()).unwrap_or(0);
             Some(BtDevice {
                 path: path.as_str().to_string(),
-                name: dev
-                    .get("Alias")
-                    .or_else(|| dev.get("Name"))
-                    .and_then(|v| v.downcast_ref::<String>().ok())
+                address: text(dev, "Address").unwrap_or_default(),
+                // BlueZ fills Alias with the address until the device's own Name is known.
+                name_known: text(dev, "Name").is_some_and(|n| !n.trim().is_empty()),
+                name: text(dev, "Alias")
+                    .or_else(|| text(dev, "Name"))
                     .unwrap_or_else(|| "your phone".into()),
+                is_phone: text(dev, "Icon").as_deref() == Some("phone") || class_is_phone(class),
+                rssi: dev.get("RSSI").and_then(|v| v.downcast_ref::<i16>().ok()),
                 paired: flag(dev, "Paired"),
                 connected: flag(dev, "Connected"),
                 has_network: ifaces.contains_key("org.bluez.Network1"),
@@ -153,11 +167,107 @@ pub fn spawn(state: AppState) {
     });
 }
 
+/// Starts or stops the adapter's device scan. "Already running/stopped" errors are ignored.
+async fn set_scanning(conn: &zbus::Connection, on: bool) -> zbus::Result<()> {
+    let adapter = zbus::Proxy::new(conn, "org.bluez", ADAPTER_PATH, "org.bluez.Adapter1").await?;
+    let result = if on {
+        adapter.call::<_, _, ()>("StartDiscovery", &()).await
+    } else {
+        adapter.call::<_, _, ()>("StopDiscovery", &()).await
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(zbus::Error::MethodError(name, _, _))
+            if matches!(name.as_str(), "org.bluez.Error.InProgress" | "org.bluez.Error.NotReady" | "org.bluez.Error.Failed") =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Pairs with a phone from the setup screen's list. The phone shows a "Pair?" prompt with a
+/// code and this device shows the same code (agent `RequestConfirmation`); both must accept.
+pub async fn pair_phone(state: AppState, address: String) {
+    let conn = match zbus::Connection::system().await {
+        Ok(c) => c,
+        Err(err) => {
+            warn!(%err, "Pairing: no system bus");
+            return;
+        }
+    };
+    let devices = match list_devices(&conn).await {
+        Ok(d) => d,
+        Err(err) => {
+            warn!(%err, "Pairing: could not list Bluetooth devices");
+            return;
+        }
+    };
+    let Some(phone) = devices.into_iter().find(|d| d.address.eq_ignore_ascii_case(&address)) else {
+        state.onboarding.end_pairing(Some("That phone is out of range. Try again.".into())).await;
+        publish(&state).await;
+        return;
+    };
+    if !state.onboarding.begin_pairing(&phone.name).await {
+        return;
+    }
+    publish(&state).await;
+    info!(phone = %phone.name, "Pairing with phone (started on the device)");
+
+    // The setup loop stops its scan on its next tick (`is_pairing`); a scan belongs to the
+    // D-Bus connection that started it, so it can't be stopped from this one.
+    let error = match pair_and_trust(&conn, &phone.path).await {
+        Ok(()) => {
+            info!(phone = %phone.name, "Phone paired");
+            None
+        }
+        Err(err) => {
+            warn!(%err, phone = %phone.name, "Pairing failed");
+            Some(pair_error_text(&err))
+        }
+    };
+    state.onboarding.end_pairing(error).await;
+    publish(&state).await;
+}
+
+async fn pair_and_trust(conn: &zbus::Connection, path: &str) -> anyhow::Result<()> {
+    let dev = zbus::Proxy::new(conn, "org.bluez", path, "org.bluez.Device1").await?;
+    match tokio::time::timeout(PAIR_TIMEOUT, dev.call::<_, _, ()>("Pair", &())).await {
+        Err(_) => {
+            let _ = dev.call::<_, _, ()>("CancelPairing", &()).await;
+            anyhow::bail!("timed out");
+        }
+        Ok(Err(zbus::Error::MethodError(name, _, _))) if name.as_str() == "org.bluez.Error.AlreadyExists" => {}
+        Ok(result) => result?,
+    }
+    set_prop(conn, path, "org.bluez.Device1", "Trusted", Value::Bool(true)).await?;
+    Ok(())
+}
+
+fn pair_error_text(err: &anyhow::Error) -> String {
+    let raw = err.to_string();
+    if raw.contains("timed out") {
+        "No answer in time. Try again and accept on both screens.".into()
+    } else if raw.contains("AuthenticationRejected") || raw.contains("AuthenticationCanceled") || raw.contains("Rejected") {
+        "Pairing was declined.".into()
+    } else if raw.contains("ConnectionAttemptFailed") || raw.contains("PageTimeout") || raw.contains("HostDown") {
+        "Couldn't reach the phone. Keep its Bluetooth settings open and try again.".into()
+    } else {
+        "Pairing didn't work. Try again.".into()
+    }
+}
+
+async fn publish(state: &AppState) {
+    let network = state.inner.lock().await.network;
+    state.onboarding.publish(network).await;
+}
+
 async fn run(state: AppState) -> zbus::Result<()> {
     let conn = zbus::Connection::system().await?;
     register_agent(&conn, state.clone()).await?;
     let name = state.onboarding.device_name().to_string();
     let mut adapter_pending: Option<bool> = None;
+    let mut scanning = false;
     let mut trusted: Option<String> = None;
     let mut last_pan: Option<Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(3));
@@ -173,6 +283,22 @@ async fn run(state: AppState) -> zbus::Result<()> {
         let devices = list_devices(&conn).await?;
         let phone = choose_phone(&devices).cloned();
         state.onboarding.set_phone(phone.as_ref().map(|p| p.name.clone())).await;
+
+        // Scan for phones only while setup waits for one (scanning slows tethering down).
+        let want_scan = pending && phone.is_none() && !state.onboarding.is_pairing().await;
+        if want_scan != scanning {
+            match set_scanning(&conn, want_scan).await {
+                Ok(()) => {
+                    scanning = want_scan;
+                    info!(scanning, "Bluetooth phone scan");
+                }
+                Err(err) => warn!(%err, "Could not change Bluetooth scanning"),
+            }
+        }
+        state
+            .onboarding
+            .set_nearby(if scanning { nearby_phones(&devices) } else { Vec::new() })
+            .await;
 
         if let Some(p) = &phone {
             // Trusted devices reconnect (and use their services) without asking again.
