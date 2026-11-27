@@ -2,23 +2,32 @@
 //!
 //! The Car Thing has no keyboard and no Wi-Fi radio, so the phone provides both:
 //!
-//! 1. **Pair** — the device is discoverable as `ThingOS-XXXX`; the user pairs from the phone's
-//!    Bluetooth settings and confirms the passkey shown on screen (see `hardware::bt_setup`).
+//! 1. **Pair** — the device scans for phones and lists them; the user picks theirs with the
+//!    dial and both screens show a passkey to confirm. iPhones don't show devices like this one
+//!    in Settings → Bluetooth, so the device has to start the pairing. It also stays
+//!    discoverable as `ThingOS-XXXX`, so Android phones can pair from their side
+//!    (see `hardware::bt_setup`).
 //! 2. **Connect** — the phone's Bluetooth tethering (iPhone Personal Hotspot / Android
 //!    Bluetooth tethering) gives the device internet over Bluetooth PAN.
-//! 3. **Finish on phone** — the screen shows a QR code for `http://<device-ip>:8891/setup?code=…`;
-//!    the page sets the time zone (pre-filled from the phone) and the weather city.
+//! 3. **Finish** — once online the device looks up its time zone and city (`geoip`) and offers
+//!    them on screen: a dial click finishes setup with them. The screen also shows a QR code for
+//!    `http://<device-ip>:8891/setup?code=…`, where the time zone, weather city and calendar can
+//!    be chosen by hand. The phone may not reach the device over its own hotspot, so the
+//!    on-device path is what setup relies on.
 //!
 //! The step is *derived* from facts (setup finished? phone paired? network up?) rather than
-//! stored, so a reboot mid-way resumes correctly and a device on USB networking goes straight to
-//! the QR code. Only "setup finished" is persisted.
+//! stored, so a reboot mid-way resumes correctly. Only "setup finished" is persisted. A USB link
+//! to a computer doesn't count as internet: the phone can't reach the device over it, so the
+//! QR code would open a page the phone can't load.
 
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use superbird_protocol::{DaemonEvent, NetworkLink, OnboardingState, OnboardingStep};
+use superbird_protocol::{DaemonEvent, NearbyPhone, NetworkLink, OnboardingState, OnboardingStep, SetupSuggestion};
+
+use crate::geoip::Detected;
 use tokio::sync::{broadcast, oneshot, Mutex};
 use tracing::{info, warn};
 
@@ -36,7 +45,7 @@ const RESTART_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
 pub fn derive_step(done: bool, phone_paired: bool, network: NetworkLink) -> OnboardingStep {
     if done {
         OnboardingStep::Done
-    } else if network != NetworkLink::Offline {
+    } else if !matches!(network, NetworkLink::Offline | NetworkLink::Usb) {
         OnboardingStep::FinishOnPhone
     } else if phone_paired {
         OnboardingStep::ConnectInternet
@@ -167,6 +176,10 @@ struct Inner {
     phone_name: Option<String>,
     passkey: Option<u32>,
     pending: Option<oneshot::Sender<bool>>,
+    nearby: Vec<NearbyPhone>,
+    pairing_with: Option<String>,
+    pair_error: Option<String>,
+    detected: Option<Detected>,
     last_sent: Option<OnboardingState>,
     last_restart_request: Option<Instant>,
 }
@@ -205,6 +218,10 @@ impl Onboarding {
                 phone_name: None,
                 passkey: None,
                 pending: None,
+                nearby: Vec::new(),
+                pairing_with: None,
+                pair_error: None,
+                detected: None,
                 last_sent: None,
                 last_restart_request: None,
             }),
@@ -228,6 +245,14 @@ impl Onboarding {
             passkey: g.passkey,
             setup_url: (step == OnboardingStep::FinishOnPhone).then(|| setup_url(&g.code, self.port)),
             setup_code: if g.done { String::new() } else { g.code.clone() },
+            nearby: if step == OnboardingStep::PairPhone { g.nearby.clone() } else { Vec::new() },
+            pairing_with: g.pairing_with.clone(),
+            pair_error: g.pair_error.clone(),
+            suggestion: g
+                .detected
+                .as_ref()
+                .filter(|_| step == OnboardingStep::FinishOnPhone)
+                .map(|d| SetupSuggestion { timezone: d.timezone.clone(), place: d.place() }),
         }
     }
 
@@ -249,6 +274,42 @@ impl Onboarding {
     /// Paired phone name (from the Bluetooth poller), or `None` when no phone is connected.
     pub async fn set_phone(&self, name: Option<String>) {
         self.inner.lock().await.phone_name = name;
+    }
+
+    /// Phones from the device's Bluetooth scan (empty when not scanning).
+    pub async fn set_nearby(&self, phones: Vec<NearbyPhone>) {
+        self.inner.lock().await.nearby = phones;
+    }
+
+    /// Marks a device-started pairing as running. Returns `false` if one already is.
+    pub async fn begin_pairing(&self, phone: &str) -> bool {
+        let mut g = self.inner.lock().await;
+        if g.pairing_with.is_some() {
+            return false;
+        }
+        g.pairing_with = Some(phone.to_string());
+        g.pair_error = None;
+        true
+    }
+
+    /// Ends a device-started pairing, with the reason if it failed.
+    pub async fn end_pairing(&self, error: Option<String>) {
+        let mut g = self.inner.lock().await;
+        g.pairing_with = None;
+        g.pair_error = error;
+    }
+
+    /// Location looked up once online (`geoip`), offered on the last step.
+    pub async fn set_detected(&self, detected: Detected) {
+        self.inner.lock().await.detected = Some(detected);
+    }
+
+    pub async fn detected(&self) -> Option<Detected> {
+        self.inner.lock().await.detected.clone()
+    }
+
+    pub async fn is_pairing(&self) -> bool {
+        self.inner.lock().await.pairing_with.is_some()
     }
 
     /// Validates a setup-page code, counting failures toward a lockout.
@@ -361,7 +422,9 @@ mod tests {
         assert_eq!(derive_step(false, false, Offline), PairPhone);
         assert_eq!(derive_step(false, true, Offline), ConnectInternet);
         assert_eq!(derive_step(false, true, BtPan), FinishOnPhone);
-        assert_eq!(derive_step(false, false, Usb), FinishOnPhone, "USB setup skips pairing");
+        assert_eq!(derive_step(false, false, Usb), PairPhone, "a computer's USB link is not the phone's internet");
+        assert_eq!(derive_step(false, true, Usb), ConnectInternet);
+        assert_eq!(derive_step(false, false, Wifi), FinishOnPhone);
         assert_eq!(derive_step(true, false, Offline), Done);
     }
 
@@ -441,13 +504,34 @@ mod tests {
         assert!(!onb.request_restart().await, "rate-limited");
 
         let old_code = onb.inner.lock().await.code.clone();
-        onb.restart(NetworkLink::Usb).await;
-        let s = onb.state(NetworkLink::Usb).await;
+        onb.restart(NetworkLink::BtPan).await;
+        let s = onb.state(NetworkLink::BtPan).await;
         assert_eq!(s.step, OnboardingStep::FinishOnPhone);
         assert_ne!(s.setup_code, old_code, "a fresh one-time code");
         assert_eq!(onb.check_code(&old_code).await, Err(CodeError::Wrong));
         assert_eq!(onb.check_code(&s.setup_code).await, Ok(()));
         assert!(!Onboarding::new(&dir, 8891, tx).is_done().await, "restart survives a reboot");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn nearby_phones_show_only_while_pairing_and_one_pairing_at_a_time() {
+        let dir = temp_dir("nearby");
+        let (tx, _rx) = broadcast::channel(16);
+        let onb = Onboarding::new(&dir, 8891, tx);
+        let phone = NearbyPhone { address: "AA:BB:CC:DD:EE:FF".into(), name: "iPhone".into() };
+        onb.set_nearby(vec![phone.clone()]).await;
+        assert_eq!(onb.state(NetworkLink::Offline).await.nearby, vec![phone.clone()]);
+        assert!(onb.state(NetworkLink::BtPan).await.nearby.is_empty(), "not listed once online");
+
+        assert!(onb.begin_pairing("iPhone").await);
+        assert!(!onb.begin_pairing("iPhone").await, "already pairing");
+        assert_eq!(onb.state(NetworkLink::Offline).await.pairing_with.as_deref(), Some("iPhone"));
+        onb.end_pairing(Some("Declined on the phone".into())).await;
+        let s = onb.state(NetworkLink::Offline).await;
+        assert_eq!((s.pairing_with, s.pair_error.as_deref()), (None, Some("Declined on the phone")));
+        assert!(onb.begin_pairing("iPhone").await);
+        assert_eq!(onb.state(NetworkLink::Offline).await.pair_error, None, "cleared on retry");
         let _ = std::fs::remove_dir_all(dir);
     }
 
