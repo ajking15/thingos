@@ -27,15 +27,17 @@ pub struct BtDevice {
     pub has_network: bool,
 }
 
-/// The phone to use, among paired devices: connected with tethering, then tethering (an
-/// iPhone often drops the link right after pairing; `Network1.Connect` reconnects it), then
-/// any connected one.
+/// The phone to use, among paired devices: connected with tethering, then tethering, then
+/// any connected one, then any paired phone. An iPhone drops the Bluetooth link a few seconds
+/// after pairing unless something uses it (Personal Hotspot, a call, audio), so a paired phone
+/// still counts while idle; `Network1.Connect` brings the link back once its hotspot is on.
 pub fn choose_phone(devices: &[BtDevice]) -> Option<&BtDevice> {
     let paired = || devices.iter().filter(|d| d.paired);
     paired()
         .find(|d| d.connected && d.has_network)
         .or_else(|| paired().find(|d| d.has_network))
         .or_else(|| paired().find(|d| d.connected))
+        .or_else(|| paired().find(|d| d.is_phone))
 }
 
 /// Phones to offer on the setup screen: unpaired, seen by the current scan, with a real
@@ -125,6 +127,14 @@ mod tests {
         );
         assert_eq!(choose_phone(&devices[..1]).unwrap().name, "headphones");
         assert!(choose_phone(&devices[3..]).is_none(), "unpaired devices never count");
+        let idle_iphone = dev("iPhone", true, false, false);
+        assert_eq!(
+            choose_phone(std::slice::from_ref(&idle_iphone)).unwrap().name,
+            "iPhone",
+            "a paired phone whose link dropped is still the phone (waiting for its hotspot)"
+        );
+        let idle_buds = BtDevice { is_phone: false, ..dev("buds", true, false, false) };
+        assert!(choose_phone(std::slice::from_ref(&idle_buds)).is_none());
     }
 
     #[test]

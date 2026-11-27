@@ -435,6 +435,8 @@ pub fn bt_device_status(d: &BluetoothDevice, pairing_with: Option<&str>) -> &'st
         "Pairing…"
     } else if d.connected {
         "Connected"
+    } else if d.paired && d.is_phone {
+        "Paired · turn on its Personal Hotspot"
     } else if d.paired {
         "Paired · click to connect"
     } else {
@@ -690,7 +692,7 @@ mod tests {
         let busy = BluetoothState { pairing_with: Some("new".into()), ..bt.clone() };
         assert_eq!(bt_activate(3, &busy), Effect::None, "one pairing at a time");
         assert_eq!(bt_device_status(&bt.devices[2], Some("new")), "Pairing…");
-        assert_eq!(bt_device_status(&bt.devices[1], None), "Paired · click to connect");
+        assert_eq!(bt_device_status(&bt.devices[1], None), "Paired · turn on its Personal Hotspot");
     }
 
     #[test]

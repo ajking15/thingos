@@ -323,6 +323,8 @@ async fn run(state: AppState) -> zbus::Result<()> {
     let mut scanning = false;
     let mut trusted: Option<String> = None;
     let mut last_pan: Option<Instant> = None;
+    // Last tethering failure logged, so a phone without its hotspot on doesn't flood the log.
+    let mut last_pan_error: Option<String> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! {
@@ -396,9 +398,25 @@ async fn run(state: AppState) -> zbus::Result<()> {
             let p = phone.as_ref().expect("checked by should_try_pan");
             let net = zbus::Proxy::new(&conn, "org.bluez", p.path.as_str(), "org.bluez.Network1").await?;
             match net.call::<_, _, String>("Connect", &("nap",)).await {
-                Ok(iface) => info!(%iface, phone = %p.name, "Connected to phone tethering"),
-                // Normal until the user turns on hotspot/tethering on the phone.
-                Err(err) => debug!(%err, phone = %p.name, "Phone tethering not available yet"),
+                Ok(iface) => {
+                    info!(%iface, phone = %p.name, "Connected to phone tethering");
+                    last_pan_error = None;
+                    state.bt.set_error(None).await;
+                }
+                // Normal until the user turns on Personal Hotspot / Bluetooth tethering. The
+                // phone accepts the link, finds nothing to serve and drops it, so the device
+                // shows "Connected" for a moment, then "Paired".
+                Err(err) => {
+                    let text = err.to_string();
+                    if last_pan_error.as_deref() != Some(text.as_str()) {
+                        info!(err = %text, phone = %p.name, "Phone tethering refused; is its hotspot on?");
+                        last_pan_error = Some(text);
+                    }
+                    state
+                        .bt
+                        .set_error(Some(format!("To stay connected, turn on Personal Hotspot on {}.", p.name)))
+                        .await;
+                }
             }
         }
     }
