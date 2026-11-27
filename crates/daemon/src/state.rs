@@ -266,6 +266,7 @@ impl AppState {
                     paired: false,
                     connected: false,
                     is_phone: true,
+                    can_tether: false,
                 })
                 .collect();
             let state = self.clone();
@@ -777,6 +778,14 @@ impl AppState {
                 tokio::spawn(crate::hardware::bt_setup::connect_device(self.clone(), address));
                 #[cfg(not(target_os = "linux"))]
                 info!(%address, "Host dev: Bluetooth connections are only available on the device");
+                return;
+            }
+            ShellCommand::BluetoothForget { address } => {
+                drop(st);
+                #[cfg(target_os = "linux")]
+                tokio::spawn(crate::hardware::bt_setup::forget_device(self.clone(), address));
+                #[cfg(not(target_os = "linux"))]
+                info!(%address, "Host dev: Bluetooth devices are only managed on the device");
                 return;
             }
             ShellCommand::AcceptSetupSuggestion => {

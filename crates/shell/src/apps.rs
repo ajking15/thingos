@@ -424,6 +424,9 @@ pub fn bt_activate(item: i32, bt: &BluetoothState) -> Effect {
     }
     match bt.devices.get(item as usize - 1) {
         Some(d) if !d.paired => Effect::Send(ShellCommand::PairPhone { address: d.address.clone() }),
+        // A phone paired while its tethering was off never offers internet: forget it so it
+        // can be paired again with tethering on.
+        Some(d) if d.is_phone && !d.can_tether => Effect::Send(ShellCommand::BluetoothForget { address: d.address.clone() }),
         Some(d) if !d.connected => Effect::Send(ShellCommand::BluetoothConnect { address: d.address.clone() }),
         _ => Effect::None,
     }
@@ -433,10 +436,12 @@ pub fn bt_activate(item: i32, bt: &BluetoothState) -> Effect {
 pub fn bt_device_status(d: &BluetoothDevice, pairing_with: Option<&str>) -> &'static str {
     if pairing_with == Some(d.name.as_str()) {
         "Pairing…"
+    } else if d.paired && d.is_phone && !d.can_tether {
+        "No internet sharing · click to forget, then pair again"
     } else if d.connected {
         "Connected"
     } else if d.paired && d.is_phone {
-        "Paired · turn on its Personal Hotspot"
+        "Paired · turn on its hotspot / Bluetooth tethering"
     } else if d.paired {
         "Paired · click to connect"
     } else {
@@ -671,6 +676,7 @@ mod tests {
             paired,
             connected,
             is_phone: true,
+            can_tether: true,
         };
         let bt = BluetoothState {
             powered: true,
@@ -692,7 +698,11 @@ mod tests {
         let busy = BluetoothState { pairing_with: Some("new".into()), ..bt.clone() };
         assert_eq!(bt_activate(3, &busy), Effect::None, "one pairing at a time");
         assert_eq!(bt_device_status(&bt.devices[2], Some("new")), "Pairing…");
-        assert_eq!(bt_device_status(&bt.devices[1], None), "Paired · turn on its Personal Hotspot");
+        assert_eq!(bt_device_status(&bt.devices[1], None), "Paired · turn on its hotspot / Bluetooth tethering");
+        let no_tether = BluetoothDevice { can_tether: false, ..bt.devices[1].clone() };
+        assert_eq!(bt_device_status(&no_tether, None), "No internet sharing · click to forget, then pair again");
+        let bt2 = BluetoothState { devices: vec![no_tether], ..bt.clone() };
+        assert_eq!(bt_activate(1, &bt2), Effect::Send(ShellCommand::BluetoothForget { address: "AA:old".into() }));
     }
 
     #[test]

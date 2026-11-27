@@ -123,6 +123,34 @@ async fn configure_adapter(conn: &zbus::Connection, name: &str, powered: bool, d
     Ok(())
 }
 
+/// Removes a paired device (Settings → Bluetooth → Forget).
+pub async fn forget_device(state: AppState, address: String) {
+    let result: anyhow::Result<String> = async {
+        let conn = zbus::Connection::system().await?;
+        let dev = list_devices(&conn)
+            .await?
+            .into_iter()
+            .find(|d| d.address.eq_ignore_ascii_case(&address))
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
+        let adapter = zbus::Proxy::new(&conn, "org.bluez", ADAPTER_PATH, "org.bluez.Adapter1").await?;
+        let path = zbus::zvariant::ObjectPath::try_from(dev.path.as_str())?;
+        adapter.call::<_, _, ()>("RemoveDevice", &(&path,)).await?;
+        Ok(dev.name)
+    }
+    .await;
+    match result {
+        Ok(name) => {
+            info!(%name, "Forgot Bluetooth device");
+            state.bt.set_error(Some(format!("Forgot {name}. Also forget this Car Thing on the phone, then pair again."))).await;
+        }
+        Err(err) => {
+            warn!(%err, %address, "Forget failed");
+            state.bt.set_error(Some("Couldn't forget that device.".into())).await;
+        }
+    }
+    state.bt.wake.notify_one();
+}
+
 /// Reconnects a paired device from Settings: a phone's tethering when it offers one, else
 /// its profiles.
 pub async fn connect_device(state: AppState, address: String) {
@@ -153,7 +181,7 @@ pub async fn connect_device(state: AppState, address: String) {
             let msg = if err.to_string().contains("not found") {
                 "That device is out of range."
             } else {
-                "Couldn't connect. For internet, turn on Personal Hotspot on the phone."
+                "Couldn't connect. Turn on Personal Hotspot (iPhone) or Bluetooth tethering (Android)."
             };
             state.bt.set_error(Some(msg.into())).await;
         }
@@ -348,6 +376,10 @@ async fn run(state: AppState) -> zbus::Result<()> {
         let devices = list_devices(&conn).await?;
         let phone = if powered { choose_phone(&devices).cloned() } else { None };
         state.onboarding.set_phone(phone.as_ref().map(|p| p.name.clone())).await;
+        state
+            .onboarding
+            .set_phone_link(phone.as_ref().map(|p| p.address.clone()), phone.as_ref().is_some_and(|p| p.has_network))
+            .await;
 
         // Scan while setup waits for a phone, or while Settings → Bluetooth is open
         // (scanning slows tethering down, so never otherwise).
@@ -414,7 +446,10 @@ async fn run(state: AppState) -> zbus::Result<()> {
                     }
                     state
                         .bt
-                        .set_error(Some(format!("To stay connected, turn on Personal Hotspot on {}.", p.name)))
+                        .set_error(Some(format!(
+                            "To stay connected, turn on {}'s Personal Hotspot or Bluetooth tethering.",
+                            p.name
+                        )))
                         .await;
                 }
             }

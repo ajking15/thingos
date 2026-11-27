@@ -315,6 +315,8 @@ export component SuperbirdShell inherits Window {
     in-out property <int> onboarding_nearby_focus: 0;
     in-out property <string> onboarding_pairing_with: "";
     in-out property <string> onboarding_pair_error: "";
+    // The paired phone offered internet sharing when it was paired.
+    in-out property <bool> onboarding_can_tether: true;
     // Time zone + city detected once online; a dial click finishes setup with them.
     in-out property <string> onboarding_suggest_place: "";
     in-out property <string> onboarding_suggest_tz: "";
@@ -1890,12 +1892,23 @@ export component SuperbirdShell inherits Window {
                     font-size: 14px;
                     wrap: word-wrap;
                 }
-                Text {
+                if root.onboarding_can_tether: Text {
                     x: 28px;
                     y: 290px;
                     text: "Waiting for internet…";
                     color: #ffffff80;
                     font-size: 12px;
+                }
+                // Paired while sharing was off: the phone's service list never updates, so
+                // it has to be paired again.
+                if !root.onboarding_can_tether: Text {
+                    x: 28px;
+                    y: 250px;
+                    width: 360px;
+                    text: root.onboarding_phone + " was paired with internet sharing off. Turn it on, forget " + root.onboarding_device + " in the phone's Bluetooth settings, then press Back here to pair again.";
+                    color: #fda4af;
+                    font-size: 12px;
+                    wrap: word-wrap;
                 }
             }
 

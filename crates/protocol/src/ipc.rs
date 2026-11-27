@@ -167,6 +167,13 @@ pub struct OnboardingState {
     pub device_name: String,
     /// Paired phone's name, once known.
     pub phone_name: Option<String>,
+    /// Paired phone's Bluetooth address (to forget it and pair again).
+    #[serde(default)]
+    pub phone_address: Option<String>,
+    /// The paired phone offered internet sharing when it was paired. If not, it has to be
+    /// forgotten and paired again with Personal Hotspot / Bluetooth tethering on.
+    #[serde(default)]
+    pub phone_can_tether: bool,
     /// Passkey to compare with the phone while a pairing request waits for confirmation.
     pub passkey: Option<u32>,
     /// Setup page URL encoded in the QR code (includes the one-time code).
@@ -221,6 +228,11 @@ pub struct BluetoothDevice {
     pub paired: bool,
     pub connected: bool,
     pub is_phone: bool,
+    /// The device offered internet sharing (PAN NAP) when it was paired. The service list is
+    /// read once at pairing, so a phone paired with tethering off has to be forgotten and paired
+    /// again after turning it on.
+    #[serde(default)]
+    pub can_tether: bool,
 }
 
 /// A phone seen by the device's Bluetooth scan during setup.
@@ -396,6 +408,8 @@ pub enum ShellCommand {
     BluetoothScan { on: bool },
     /// Reconnect a paired device (its tethering, for a phone).
     BluetoothConnect { address: String },
+    /// Remove a paired device (so it can be paired again, e.g. after turning on tethering).
+    BluetoothForget { address: String },
     /// Finish setup with `OnboardingState::suggestion` (time zone + weather city).
     AcceptSetupSuggestion,
     /// Skip first-boot setup (it can be re-run later).

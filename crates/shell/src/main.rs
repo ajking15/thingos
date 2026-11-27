@@ -164,6 +164,7 @@ fn sync_onboarding(ui: &SuperbirdShell, st: &HomescreenState) {
     ui.set_onboarding_nearby(slint::ModelRc::new(slint::VecModel::from(names)));
     ui.set_onboarding_pairing_with(SharedString::from(o.pairing_with.as_deref().unwrap_or("")));
     ui.set_onboarding_pair_error(SharedString::from(o.pair_error.as_deref().unwrap_or("")));
+    ui.set_onboarding_can_tether(o.phone_can_tether || o.phone_name.is_none());
     let (place, tz) = o.suggestion.as_ref().map(|g| (g.place.as_str(), g.timezone.as_str())).unwrap_or(("", ""));
     ui.set_onboarding_suggest_place(SharedString::from(place));
     ui.set_onboarding_suggest_tz(SharedString::from(tz.replace('_', " ")));
@@ -958,6 +959,15 @@ fn main() -> Result<()> {
                                             }
                                             InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } if picking => {
                                                 ui.invoke_onboarding_pair(ui.get_onboarding_nearby_focus());
+                                            }
+                                            // Phone paired without internet sharing: Back forgets it to pair again.
+                                            InputEvent::Button { button: HardwareButton::Back, kind: PressKind::Short }
+                                                if !pairing && ui.get_onboarding_step() == 1 && !ui.get_onboarding_can_tether() =>
+                                            {
+                                                let address = state.borrow().onboarding.as_ref().and_then(|o| o.phone_address.clone());
+                                                if let Some(address) = address {
+                                                    let _ = ipc_tx.send(ShellCommand::BluetoothForget { address });
+                                                }
                                             }
                                             InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short }
                                                 if !pairing && ui.get_onboarding_step() == 2 && !ui.get_onboarding_suggest_place().is_empty() =>

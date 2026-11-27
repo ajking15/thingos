@@ -174,6 +174,8 @@ struct Inner {
     code: String,
     failed: u32,
     phone_name: Option<String>,
+    phone_address: Option<String>,
+    phone_can_tether: bool,
     passkey: Option<u32>,
     pending: Option<oneshot::Sender<bool>>,
     nearby: Vec<NearbyPhone>,
@@ -216,6 +218,8 @@ impl Onboarding {
                 code: new_code(),
                 failed: 0,
                 phone_name: None,
+                phone_address: None,
+                phone_can_tether: false,
                 passkey: None,
                 pending: None,
                 nearby: Vec::new(),
@@ -242,6 +246,8 @@ impl Onboarding {
             step,
             device_name: self.device_name.clone(),
             phone_name: g.phone_name.clone(),
+            phone_address: g.phone_address.clone(),
+            phone_can_tether: g.phone_can_tether,
             passkey: g.passkey,
             setup_url: (step == OnboardingStep::FinishOnPhone).then(|| setup_url(&g.code, self.port)),
             setup_code: if g.done { String::new() } else { g.code.clone() },
@@ -316,6 +322,13 @@ impl Onboarding {
 
     pub async fn is_pairing(&self) -> bool {
         self.inner.lock().await.pairing_with.is_some()
+    }
+
+    /// The paired phone's address and whether it offers internet sharing.
+    pub async fn set_phone_link(&self, address: Option<String>, can_tether: bool) {
+        let mut g = self.inner.lock().await;
+        g.phone_address = address;
+        g.phone_can_tether = can_tether;
     }
 
     /// Validates a setup-page code, counting failures toward a lockout.
