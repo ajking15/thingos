@@ -164,6 +164,9 @@ fn sync_onboarding(ui: &SuperbirdShell, st: &HomescreenState) {
     ui.set_onboarding_nearby(slint::ModelRc::new(slint::VecModel::from(names)));
     ui.set_onboarding_pairing_with(SharedString::from(o.pairing_with.as_deref().unwrap_or("")));
     ui.set_onboarding_pair_error(SharedString::from(o.pair_error.as_deref().unwrap_or("")));
+    let (place, tz) = o.suggestion.as_ref().map(|g| (g.place.as_str(), g.timezone.as_str())).unwrap_or(("", ""));
+    ui.set_onboarding_suggest_place(SharedString::from(place));
+    ui.set_onboarding_suggest_tz(SharedString::from(tz.replace('_', " ")));
     let url = o.setup_url.clone().unwrap_or_default();
     ui.set_onboarding_url(SharedString::from(url.as_str()));
     if !url.is_empty() {
@@ -923,6 +926,11 @@ fn main() -> Result<()> {
                                             }
                                             InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } if picking => {
                                                 ui.invoke_onboarding_pair(ui.get_onboarding_nearby_focus());
+                                            }
+                                            InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short }
+                                                if !pairing && ui.get_onboarding_step() == 2 && !ui.get_onboarding_suggest_place().is_empty() =>
+                                            {
+                                                ui.invoke_onboarding_accept_suggestion();
                                             }
                                             InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } if pairing => {
                                                 let _ = ipc_tx.send(ShellCommand::ConfirmPairing { accept: true });
@@ -1945,6 +1953,12 @@ fn main() -> Result<()> {
             if let Some(address) = address {
                 let _ = ipc_tx.send(ShellCommand::PairPhone { address });
             }
+        });
+    }
+    {
+        let ipc_tx = ipc_tx.clone();
+        ui.on_onboarding_accept_suggestion(move || {
+            let _ = ipc_tx.send(ShellCommand::AcceptSetupSuggestion);
         });
     }
     {

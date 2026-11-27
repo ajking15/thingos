@@ -7,7 +7,7 @@ pub use app_manifest::{AppManifest, AppRuntimeKind, ConfigField, ConfigFieldType
 pub use input::{HardwareButton, InputEvent, PressKind};
 pub use ipc::{
     DayForecast, HourForecast, SpotifyDeviceInfo, SpotifyLinkState,
-    AgendaItem, CastItem, CastMediaKind, CastState, DaemonEvent, MediaState, NearbyPhone, NetworkLink, OnboardingState, OnboardingStep, ShellCommand, SystemStatus, VoicePhase, VoiceState, WeatherState,
+    AgendaItem, CastItem, CastMediaKind, CastState, DaemonEvent, MediaState, NearbyPhone, NetworkLink, OnboardingState, OnboardingStep, SetupSuggestion, ShellCommand, SystemStatus, VoicePhase, VoiceState, WeatherState,
     WidgetSnapshot,
 };
 pub use widget_tree::{WidgetColor, WidgetNode, WidgetSize, WidgetTextStyle};

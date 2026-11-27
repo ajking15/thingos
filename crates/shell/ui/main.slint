@@ -315,6 +315,9 @@ export component SuperbirdShell inherits Window {
     in-out property <int> onboarding_nearby_focus: 0;
     in-out property <string> onboarding_pairing_with: "";
     in-out property <string> onboarding_pair_error: "";
+    // Time zone + city detected once online; a dial click finishes setup with them.
+    in-out property <string> onboarding_suggest_place: "";
+    in-out property <string> onboarding_suggest_tz: "";
     // App Library (slide-up drawer)
     in property <[UiAppTile]> library_items: [];
     in-out property <bool> library_open: false;
@@ -362,6 +365,7 @@ export component SuperbirdShell inherits Window {
     callback onboarding_answer(bool);
     callback onboarding_skip();
     callback onboarding_pair(int);
+    callback onboarding_accept_suggestion();
     // "Set up a phone again?" confirmation (requested by the Settings app)
     in-out property <bool> setup_confirm_visible: false;
     callback setup_confirm_answer(bool);
@@ -1622,7 +1626,7 @@ export component SuperbirdShell inherits Window {
         for st[i] in [
             { title: "Pair your phone", sub: "Over Bluetooth" },
             { title: "Connect to the internet", sub: "Phone hotspot over Bluetooth" },
-            { title: "Finish on your phone", sub: "Scan the code" },
+            { title: "Finish setup", sub: "Confirm your time zone" },
         ]: Rectangle {
             property <bool> current: root.onboarding_step == i;
             property <bool> done: root.onboarding_step > i;
@@ -1895,8 +1899,104 @@ export component SuperbirdShell inherits Window {
                 }
             }
 
-            // 3. Finish on phone: QR code to the setup page
-            if root.onboarding_step == 2: Rectangle {
+            // 3a. Finish on the device with the detected time zone + city (main path: the
+            // phone may not reach the device over its own hotspot).
+            if root.onboarding_step == 2 && root.onboarding_suggest_place != "": Rectangle {
+                Rectangle {
+                    x: 24px;
+                    y: 22px;
+                    width: 368px;
+                    height: 96px;
+                    border-radius: 18px;
+                    background: #38bdf8;
+                    SbIcon { x: 18px; y: 26px; width: 40px; height: 40px; name: "globe"; tint: #08121e; }
+                    Text {
+                        x: 72px;
+                        y: 18px;
+                        width: 280px;
+                        text: "Use " + root.onboarding_suggest_place;
+                        color: #08121e;
+                        font-size: 18px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 72px;
+                        y: 44px;
+                        width: 280px;
+                        text: root.onboarding_suggest_tz;
+                        color: #08121ecc;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 72px;
+                        y: 64px;
+                        text: "Click the dial to finish";
+                        color: #08121e;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.onboarding_accept_suggestion(); }
+                    }
+                }
+                Rectangle {
+                    x: 24px;
+                    y: 140px;
+                    width: 132px;
+                    height: 132px;
+                    border-radius: 10px;
+                    background: #ffffff;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.onboarding_qr;
+                        image-fit: contain;
+                        image-rendering: pixelated;
+                    }
+                }
+                Text {
+                    x: 172px;
+                    y: 144px;
+                    width: 220px;
+                    text: "Not right? Scan with your phone to pick the time zone, weather city and calendar.";
+                    color: #ffffffb3;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 172px;
+                    y: 222px;
+                    text: "CODE";
+                    color: #ffffff80;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                Text {
+                    x: 172px;
+                    y: 238px;
+                    text: root.onboarding_code;
+                    color: #7dd3fc;
+                    font-size: 22px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                }
+                Text {
+                    x: 24px;
+                    y: 290px;
+                    width: 368px;
+                    text: "Or open " + root.onboarding_url;
+                    color: #ffffff73;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            // 3b. Finish on phone: QR code to the setup page (while the location lookup runs).
+            if root.onboarding_step == 2 && root.onboarding_suggest_place == "": Rectangle {
                 Rectangle {
                     x: 24px;
                     y: 24px;
@@ -1951,11 +2051,20 @@ export component SuperbirdShell inherits Window {
                 }
                 Text {
                     x: 24px;
-                    y: 250px;
+                    y: 244px;
+                    width: 368px;
+                    text: "Finding your time zone… you can also finish here in a moment.";
+                    color: #ffffffa6;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 24px;
+                    y: 290px;
                     width: 368px;
                     text: "Or open " + root.onboarding_url;
-                    color: #ffffff80;
-                    font-size: 12px;
+                    color: #ffffff73;
+                    font-size: 11px;
                     wrap: word-wrap;
                 }
             }

@@ -9,8 +9,11 @@
 //!    (see `hardware::bt_setup`).
 //! 2. **Connect** — the phone's Bluetooth tethering (iPhone Personal Hotspot / Android
 //!    Bluetooth tethering) gives the device internet over Bluetooth PAN.
-//! 3. **Finish on phone** — the screen shows a QR code for `http://<device-ip>:8891/setup?code=…`;
-//!    the page sets the time zone (pre-filled from the phone) and the weather city.
+//! 3. **Finish** — once online the device looks up its time zone and city (`geoip`) and offers
+//!    them on screen: a dial click finishes setup with them. The screen also shows a QR code for
+//!    `http://<device-ip>:8891/setup?code=…`, where the time zone, weather city and calendar can
+//!    be chosen by hand. The phone may not reach the device over its own hotspot, so the
+//!    on-device path is what setup relies on.
 //!
 //! The step is *derived* from facts (setup finished? phone paired? network up?) rather than
 //! stored, so a reboot mid-way resumes correctly. Only "setup finished" is persisted. A USB link
@@ -22,7 +25,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use superbird_protocol::{DaemonEvent, NearbyPhone, NetworkLink, OnboardingState, OnboardingStep};
+use superbird_protocol::{DaemonEvent, NearbyPhone, NetworkLink, OnboardingState, OnboardingStep, SetupSuggestion};
+
+use crate::geoip::Detected;
 use tokio::sync::{broadcast, oneshot, Mutex};
 use tracing::{info, warn};
 
@@ -174,6 +179,7 @@ struct Inner {
     nearby: Vec<NearbyPhone>,
     pairing_with: Option<String>,
     pair_error: Option<String>,
+    detected: Option<Detected>,
     last_sent: Option<OnboardingState>,
     last_restart_request: Option<Instant>,
 }
@@ -215,6 +221,7 @@ impl Onboarding {
                 nearby: Vec::new(),
                 pairing_with: None,
                 pair_error: None,
+                detected: None,
                 last_sent: None,
                 last_restart_request: None,
             }),
@@ -241,6 +248,11 @@ impl Onboarding {
             nearby: if step == OnboardingStep::PairPhone { g.nearby.clone() } else { Vec::new() },
             pairing_with: g.pairing_with.clone(),
             pair_error: g.pair_error.clone(),
+            suggestion: g
+                .detected
+                .as_ref()
+                .filter(|_| step == OnboardingStep::FinishOnPhone)
+                .map(|d| SetupSuggestion { timezone: d.timezone.clone(), place: d.place() }),
         }
     }
 
@@ -285,6 +297,15 @@ impl Onboarding {
         let mut g = self.inner.lock().await;
         g.pairing_with = None;
         g.pair_error = error;
+    }
+
+    /// Location looked up once online (`geoip`), offered on the last step.
+    pub async fn set_detected(&self, detected: Detected) {
+        self.inner.lock().await.detected = Some(detected);
+    }
+
+    pub async fn detected(&self) -> Option<Detected> {
+        self.inner.lock().await.detected.clone()
     }
 
     pub async fn is_pairing(&self) -> bool {

@@ -13,7 +13,7 @@ use superbird_protocol::{
 };
 use superbird_widget_runtime::WidgetSandbox;
 use tokio::sync::{broadcast, Mutex};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::cgroup::AppLifecycleManager;
@@ -260,12 +260,58 @@ impl AppState {
         let state = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut last_lookup: Option<std::time::Instant> = None;
             loop {
                 tick.tick().await;
                 let network = state.inner.lock().await.network;
+                // Once online during setup, look up time zone + city to offer on the last step
+                // (retried every minute until it works).
+                let online = !matches!(network, superbird_protocol::NetworkLink::Offline | superbird_protocol::NetworkLink::Usb);
+                if online
+                    && !state.onboarding.is_done().await
+                    && state.onboarding.detected().await.is_none()
+                    && last_lookup.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60))
+                {
+                    last_lookup = Some(std::time::Instant::now());
+                    match crate::geoip::detect().await {
+                        Some(found) => {
+                            info!(timezone = %found.timezone, place = %found.place(), "Detected location for setup");
+                            state.onboarding.set_detected(found).await;
+                        }
+                        None => warn!("Could not detect location for setup; will retry"),
+                    }
+                }
                 state.onboarding.publish(network).await;
             }
         });
+    }
+
+    /// Finishes setup on the device with the detected time zone and weather city.
+    async fn accept_setup_suggestion(&self) {
+        let Some(found) = self.onboarding.detected().await else {
+            return;
+        };
+        if self.onboarding.is_done().await {
+            return;
+        }
+        let mut problems = Vec::new();
+        if let Err(err) = crate::onboarding::apply_timezone(&found.timezone).await {
+            warn!(%err, tz = %found.timezone, "Could not set the detected time zone");
+            problems.push("time zone");
+        }
+        if let Err(err) = crate::today::write_weather_config(&self.config.apps_dir, &found.city, found.units()) {
+            warn!(%err, city = %found.city, "Could not save the detected weather city");
+            problems.push("weather city");
+        }
+        self.today_refresh.notify_one();
+        let network = self.inner.lock().await.network;
+        self.onboarding.complete(network).await;
+        let message = if problems.is_empty() {
+            format!("All set for {}", found.place())
+        } else {
+            format!("Couldn't save the {}", problems.join(" or "))
+        };
+        self.emit(DaemonEvent::Toast { message });
     }
 
     /// Starts the Linux hardware drivers (evdev input FSM, backlight auto-dim/sleep watchdog,
@@ -687,12 +733,17 @@ impl AppState {
                 self.onboarding.answer_pairing(accept).await;
                 return;
             }
+            ShellCommand::AcceptSetupSuggestion => {
+                drop(st);
+                self.accept_setup_suggestion().await;
+                return;
+            }
             ShellCommand::PairPhone { address } => {
                 drop(st);
                 #[cfg(target_os = "linux")]
                 tokio::spawn(crate::hardware::bt_setup::pair_phone(self.clone(), address));
                 #[cfg(not(target_os = "linux"))]
-                tracing::info!(%address, "Host dev: Bluetooth pairing is only available on the device");
+                info!(%address, "Host dev: Bluetooth pairing is only available on the device");
                 return;
             }
             ShellCommand::VoiceStart => {
