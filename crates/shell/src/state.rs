@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use superbird_protocol::{
-    AgendaItem, AppManifest, MediaState, NetworkLink, OnboardingState, SpotifyDeviceInfo, SpotifyLinkState, VoicePhase, VoiceState,
+    AgendaItem, AppManifest, BluetoothState, MediaState, NetworkLink, OnboardingState, SpotifyDeviceInfo, SpotifyLinkState, VoicePhase, VoiceState,
     WeatherState, WidgetColor, WidgetDecl, WidgetNode, WidgetSize, WidgetSnapshot,
     WidgetTextStyle,
 };
@@ -114,6 +114,8 @@ pub struct HomescreenState {
     /// Spotify Web API link (Settings, Now Playing devices).
     pub spotify: SpotifyLinkState,
     pub spotify_devices: Vec<SpotifyDeviceInfo>,
+    /// Bluetooth radio and nearby devices (Settings → Bluetooth).
+    pub bluetooth: BluetoothState,
     /// When `media` was last reported (to advance the progress bar between reports).
     pub media_at: Option<std::time::Instant>,
     pub os_version: String,
@@ -178,6 +180,7 @@ impl HomescreenState {
             agenda_note: None,
             spotify: SpotifyLinkState::default(),
             spotify_devices: Vec::new(),
+            bluetooth: BluetoothState::default(),
             media_at: None,
             os_version: String::new(),
             nav: crate::apps::Nav::default(),

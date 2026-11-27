@@ -127,6 +127,8 @@ pub struct AppState {
     pub onboarding: Arc<crate::onboarding::Onboarding>,
     /// Push-to-talk voice assistant over Bluetooth hands-free (see `voice/mod.rs`).
     pub voice: Arc<crate::voice::Voice>,
+    /// Settings → Bluetooth: radio on/off, scan on demand (see `hardware::bt_control`).
+    pub bt: Arc<crate::hardware::bt_control::BtControl>,
     /// Wakes the weather/calendar loop for an immediate refresh (`today.rs`).
     pub today_refresh: Arc<tokio::sync::Notify>,
     /// superbirdd's public port (for QR code URLs).
@@ -192,6 +194,7 @@ impl AppState {
         let cast = Arc::new(CastManager::new(config.apps_dir.join(".cast-cache")));
         let onboarding = Arc::new(crate::onboarding::Onboarding::new(&state_dir, port, events.clone()));
         let voice = crate::voice::Voice::new(events.clone());
+        let bt = Arc::new(crate::hardware::bt_control::BtControl::new(&state_dir, events.clone()));
         Self {
             inner,
             events,
@@ -204,6 +207,7 @@ impl AppState {
             cast,
             onboarding,
             voice,
+            bt,
             today_refresh: Arc::new(tokio::sync::Notify::new()),
             public_port: port,
         }
@@ -247,15 +251,32 @@ impl AppState {
         // pairing screen can be tried without Bluetooth.
         #[cfg(not(target_os = "linux"))]
         if let Ok(names) = std::env::var("SUPERBIRD_DEV_NEARBY") {
-            let phones = names
+            let phones: Vec<superbird_protocol::NearbyPhone> = names
                 .split(',')
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .enumerate()
                 .map(|(i, n)| superbird_protocol::NearbyPhone { address: format!("02:00:00:00:00:{i:02X}"), name: n.into() })
                 .collect();
+            let devices = phones
+                .iter()
+                .map(|p: &superbird_protocol::NearbyPhone| superbird_protocol::BluetoothDevice {
+                    address: p.address.clone(),
+                    name: p.name.clone(),
+                    paired: false,
+                    connected: false,
+                    is_phone: true,
+                })
+                .collect();
             let state = self.clone();
-            tokio::spawn(async move { state.onboarding.set_nearby(phones).await });
+            tokio::spawn(async move {
+                state.onboarding.set_nearby(phones).await;
+                let powered = state.bt.user_powered().await;
+                state
+                    .bt
+                    .update(superbird_protocol::BluetoothState { powered, scanning: true, devices, ..Default::default() })
+                    .await;
+            });
         }
         let state = self.clone();
         tokio::spawn(async move {
@@ -536,6 +557,7 @@ impl AppState {
             DaemonEvent::OnboardingUpdated(self.onboarding.state(st.network).await),
             DaemonEvent::VoiceUpdated(self.voice.state().await),
             self.spotify_event().await,
+            DaemonEvent::BluetoothUpdated(self.bt.snapshot().await),
         ];
         let ids: Vec<String> = st.widgets.keys().cloned().collect();
         for id in ids {
@@ -731,6 +753,30 @@ impl AppState {
             ShellCommand::ConfirmPairing { accept } => {
                 drop(st);
                 self.onboarding.answer_pairing(accept).await;
+                return;
+            }
+            ShellCommand::BluetoothSetPower { on } => {
+                drop(st);
+                self.bt.set_powered(on).await;
+                info!(on, "Bluetooth turned {}", if on { "on" } else { "off" });
+                if !on {
+                    self.emit(DaemonEvent::Toast {
+                        message: "Bluetooth off: phone controls and internet disconnected".into(),
+                    });
+                }
+                return;
+            }
+            ShellCommand::BluetoothScan { on } => {
+                drop(st);
+                self.bt.request_scan(on).await;
+                return;
+            }
+            ShellCommand::BluetoothConnect { address } => {
+                drop(st);
+                #[cfg(target_os = "linux")]
+                tokio::spawn(crate::hardware::bt_setup::connect_device(self.clone(), address));
+                #[cfg(not(target_os = "linux"))]
+                info!(%address, "Host dev: Bluetooth connections are only available on the device");
                 return;
             }
             ShellCommand::AcceptSetupSuggestion => {

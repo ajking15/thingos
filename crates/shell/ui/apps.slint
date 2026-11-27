@@ -44,6 +44,15 @@ export struct UiDevice {
     active: bool,
 }
 
+export struct UiBtDevice {
+    name: string,
+    status: string,
+    icon: string,
+    connected: bool,
+    // Index in the sheet (0 is the on/off switch), for focus and taps.
+    item: int,
+}
+
 export struct UiSettingRow {
     icon: string,
     title: string,
@@ -114,6 +123,14 @@ export global AppData {
     in-out property <[UiSettingRow]> s-rows: [];
     in-out property <bool> s-adjusting: false;
     in-out property <length> s-scroll: 0px;
+    // Settings → Bluetooth sheet
+    in-out property <bool> s-bt-open: false;
+    in-out property <bool> s-bt-powered: false;
+    in-out property <bool> s-bt-scanning: false;
+    in-out property <[UiBtDevice]> s-bt-devices: [];
+    in-out property <int> s-bt-focus: 0;
+    in-out property <string> s-bt-error: "";
+    in-out property <string> s-bt-passkey: "";
     in-out property <bool> s-qr-visible: false;
     in-out property <image> s-qr;
     in-out property <string> s-qr-title: "";
@@ -1110,6 +1127,201 @@ component SettingsScreen inherits Rectangle {
                 font-size: 11px;
                 color: #ffffff66;
                 wrap: word-wrap;
+            }
+        }
+    }
+
+    // Bluetooth: on/off switch and nearby devices (scanning while open)
+    if AppData.s-bt-open: Rectangle {
+        background: #00000066;
+        TouchArea {
+            clicked => { AppData.act("bt-close", 0); }
+        }
+        Panel {
+            x: 420px;
+            y: 72px;
+            width: 360px;
+            height: 392px;
+            tint: #0f172ae6;
+            TouchArea {}
+            Text {
+                x: 20px;
+                y: 16px;
+                text: "Bluetooth";
+                font-size: 20px;
+                font-weight: 700;
+                color: #ffffff;
+            }
+            if AppData.s-bt-powered && AppData.s-bt-scanning: Text {
+                x: parent.width - 120px;
+                y: 22px;
+                width: 100px;
+                horizontal-alignment: right;
+                text: "Searching…";
+                font-size: 12px;
+                color: #7dd3fc;
+            }
+
+            // Item 0: on/off switch
+            Rectangle {
+                x: 12px;
+                y: 56px;
+                width: parent.width - 24px;
+                height: 50px;
+                border-radius: 14px;
+                background: AppData.s-bt-focus == 0 ? #ffffff26 : transparent;
+                border-width: AppData.s-bt-focus == 0 ? 2px : 0;
+                border-color: #ffffffcc;
+                SbIcon { x: 14px; width: 22px; height: 22px; name: "bluetooth"; tint: AppData.s-bt-powered ? #38bdf8 : #ffffff80; }
+                Text {
+                    x: 50px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: AppData.s-bt-powered ? "On" : "Off";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: #ffffff;
+                }
+                Rectangle {
+                    x: parent.width - 62px;
+                    y: 13px;
+                    width: 46px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: AppData.s-bt-powered ? #38bdf8 : #ffffff33;
+                    Rectangle {
+                        x: AppData.s-bt-powered ? 24px : 2px;
+                        y: 2px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: #ffffff;
+                        animate x { duration: 150ms; easing: ease-out; }
+                    }
+                }
+                TouchArea {
+                    clicked => { AppData.act("bt", 0); }
+                }
+            }
+
+            if !AppData.s-bt-powered: Text {
+                x: 20px;
+                y: 124px;
+                width: parent.width - 40px;
+                wrap: word-wrap;
+                text: "Turn Bluetooth on to connect your phone. It gives the Car Thing internet, Now Playing and the assistant.";
+                font-size: 14px;
+                color: #ffffffb3;
+            }
+            if AppData.s-bt-powered && AppData.s-bt-devices.length == 0: Text {
+                x: 20px;
+                y: 124px;
+                width: parent.width - 40px;
+                wrap: word-wrap;
+                text: "Looking for devices… On an iPhone, open Settings → Bluetooth and keep it open.";
+                font-size: 14px;
+                color: #ffffffb3;
+            }
+            for d[k] in AppData.s-bt-devices: Rectangle {
+                property <bool> focused: d.item == AppData.s-bt-focus;
+                visible: AppData.s-bt-powered;
+                x: 12px;
+                y: 116px + k * 48px;
+                width: parent.width - 24px;
+                height: 44px;
+                border-radius: 12px;
+                background: focused ? #ffffff26 : transparent;
+                border-width: focused ? 2px : 0;
+                border-color: #ffffffcc;
+                SbIcon { x: 14px; y: 11px; width: 22px; height: 22px; name: d.icon; tint: d.connected ? #34d399 : #ffffff; }
+                Text {
+                    x: 50px;
+                    y: 5px;
+                    width: parent.width - 64px;
+                    text: d.name;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: #ffffff;
+                    overflow: elide;
+                }
+                Text {
+                    x: 50px;
+                    y: 24px;
+                    width: parent.width - 64px;
+                    text: d.status;
+                    font-size: 11px;
+                    color: d.connected ? #34d399 : #ffffff99;
+                    overflow: elide;
+                }
+                TouchArea {
+                    clicked => { AppData.act("bt", d.item); }
+                }
+            }
+            if AppData.s-bt-error != "": Text {
+                x: 20px;
+                y: 362px;
+                width: parent.width - 40px;
+                text: AppData.s-bt-error;
+                font-size: 12px;
+                color: #fda4af;
+                overflow: elide;
+            }
+
+            // Pairing code waiting for confirmation
+            if AppData.s-bt-passkey != "": Rectangle {
+                border-radius: 20px;
+                background: #0f172af7;
+                TouchArea {}
+                Text {
+                    x: 20px;
+                    y: 28px;
+                    width: parent.width - 40px;
+                    text: "Does your phone show this code?";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: #ffffffcc;
+                    wrap: word-wrap;
+                }
+                Text {
+                    x: 20px;
+                    y: 80px;
+                    text: AppData.s-bt-passkey;
+                    font-size: 44px;
+                    font-weight: 700;
+                    color: #ffffff;
+                    letter-spacing: 2px;
+                }
+                for ans[k] in [
+                    { label: "Yes, pair", hint: "Click the dial", yes: true },
+                    { label: "No", hint: "Press Back", yes: false },
+                ]: Rectangle {
+                    x: 20px + k * 164px;
+                    y: 200px;
+                    width: 152px;
+                    height: 68px;
+                    border-radius: 16px;
+                    background: ans.yes ? #38bdf8 : #ffffff1f;
+                    Text {
+                        y: 12px;
+                        width: parent.width;
+                        text: ans.label;
+                        color: ans.yes ? #08121e : #ffffff;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        y: 38px;
+                        width: parent.width;
+                        text: ans.hint;
+                        color: ans.yes ? #08121ecc : #ffffff99;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { AppData.act("bt-answer", ans.yes ? 1 : 0); }
+                    }
+                }
             }
         }
     }

@@ -214,6 +214,7 @@ fn app_counts(st: &HomescreenState) -> apps::Counts {
         days: st.weather.as_ref().map_or(0, |w| w.daily.len() as i32),
         events: st.upcoming.len() as i32,
         devices: st.spotify_devices.len() as i32,
+        bt_devices: st.bluetooth.devices.len() as i32,
     }
 }
 
@@ -364,6 +365,7 @@ fn sync_apps(ui: &SuperbirdShell, st: &HomescreenState) {
             let device = st.onboarding.as_ref().map(|o| o.device_name.clone()).unwrap_or_else(|| "ThingOS".into());
             let wallpaper = apps::wallpaper_label(st.wallpaper.as_deref());
             let rows = apps::settings_rows(&apps::SettingsInfo {
+                bt_powered: st.bluetooth.powered,
                 phone: phone.as_deref(),
                 phone_connected: st.bluetooth_connected,
                 device_name: &device,
@@ -392,6 +394,31 @@ fn sync_apps(ui: &SuperbirdShell, st: &HomescreenState) {
             data.set_s_rows(ModelRc::new(VecModel::from(ui_rows)));
             data.set_s_adjusting(nav.adjusting);
             data.set_s_scroll(apps::scroll_for(nav.focus as f32 * 58.0, 54.0, content_h, 372.0));
+            // Bluetooth sheet: item 0 is the on/off switch, then up to 5 devices around the focus.
+            let bt = &st.bluetooth;
+            data.set_s_bt_open(nav.bt_open);
+            data.set_s_bt_powered(bt.powered);
+            data.set_s_bt_scanning(bt.scanning);
+            data.set_s_bt_error(shared(bt.error.as_deref().unwrap_or("")));
+            let passkey = st.onboarding.as_ref().and_then(|o| o.passkey);
+            data.set_s_bt_passkey(shared(passkey.map(format_passkey).unwrap_or_default()));
+            let start = (nav.bt_focus - 5).max(0) as usize;
+            let items: Vec<UiBtDevice> = bt
+                .devices
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(5)
+                .map(|(i, d)| UiBtDevice {
+                    name: shared(&d.name),
+                    status: shared(apps::bt_device_status(d, bt.pairing_with.as_deref())),
+                    icon: shared(if d.is_phone { "phone" } else { "bluetooth" }),
+                    connected: d.connected,
+                    item: i as i32 + 1,
+                })
+                .collect();
+            data.set_s_bt_devices(ModelRc::new(VecModel::from(items)));
+            data.set_s_bt_focus(nav.bt_focus);
             match &st.spotify.link_url {
                 Some(url) => {
                     data.set_s_qr_visible(true);
@@ -802,6 +829,11 @@ fn main() -> Result<()> {
                                 }
                                 DaemonEvent::SpotifyUpdated(link) => {
                                     st.spotify = link;
+                                    changed = true;
+                                }
+                                DaemonEvent::BluetoothUpdated(bt) => {
+                                    st.nav.bt_focus = st.nav.bt_focus.min(bt.devices.len() as i32);
+                                    st.bluetooth = bt;
                                     changed = true;
                                 }
                                 DaemonEvent::SpotifyDevices { devices } => {
@@ -1716,7 +1748,12 @@ fn main() -> Result<()> {
                     let effect = {
                         let mut st = state.borrow_mut();
                         let st = &mut *st;
-                        apps::on_click(&mut st.nav, &st.spotify, &st.spotify_devices)
+                        // A pairing code is waiting in Settings → Bluetooth: the click accepts it.
+                        if st.nav.bt_open && st.onboarding.as_ref().is_some_and(|o| o.passkey.is_some()) {
+                            apps::Effect::Send(ShellCommand::ConfirmPairing { accept: true })
+                        } else {
+                            apps::on_click(&mut st.nav, &st.spotify, &st.spotify_devices, &st.bluetooth)
+                        }
                     };
                     apply_app_effect(&ui, &state, &ipc_tx, &volume_scrub, effect);
                     return;
@@ -1800,7 +1837,11 @@ fn main() -> Result<()> {
                     let effect = {
                         let mut st = state.borrow_mut();
                         let st = &mut *st;
-                        apps::on_back(&mut st.nav, &st.spotify)
+                        if st.nav.bt_open && st.onboarding.as_ref().is_some_and(|o| o.passkey.is_some()) {
+                            apps::Effect::Send(ShellCommand::ConfirmPairing { accept: false })
+                        } else {
+                            apps::on_back(&mut st.nav, &st.spotify)
+                        }
                     };
                     apply_app_effect(&ui, &state, &ipc_tx, &volume_scrub, effect);
                     return;
@@ -1892,8 +1933,15 @@ fn main() -> Result<()> {
                     "devices" => apps::toggle_devices(&mut st.nav, &st.spotify),
                     "transfer" => {
                         st.nav.device_focus = arg;
-                        apps::on_click(&mut st.nav, &st.spotify, &st.spotify_devices)
+                        apps::on_click(&mut st.nav, &st.spotify, &st.spotify_devices, &st.bluetooth)
                     }
+                    // Bluetooth sheet tap: arg = item (0 = on/off switch).
+                    "bt" => {
+                        st.nav.bt_focus = arg;
+                        apps::bt_activate(arg, &st.bluetooth)
+                    }
+                    "bt-close" => apps::on_back(&mut st.nav, &st.spotify),
+                    "bt-answer" => Effect::Send(ShellCommand::ConfirmPairing { accept: arg == 1 }),
                     "volume" => Effect::SetVolume(arg),
                     "focus" => {
                         st.nav.focus = arg;

@@ -9,7 +9,8 @@
 use std::time::Instant;
 
 use superbird_protocol::{
-    AgendaItem, DayForecast, NetworkLink, ShellCommand, SpotifyDeviceInfo, SpotifyLinkState, VoicePhase, WeatherState,
+    AgendaItem, BluetoothDevice, BluetoothState, DayForecast, NetworkLink, ShellCommand, SpotifyDeviceInfo, SpotifyLinkState,
+    VoicePhase, WeatherState,
 };
 use uuid::Uuid;
 
@@ -93,6 +94,9 @@ pub struct Nav {
     pub devices_open: bool,
     pub devices_loading: bool,
     pub device_focus: i32,
+    /// Settings: Bluetooth sheet (item 0 is the on/off switch, then devices).
+    pub bt_open: bool,
+    pub bt_focus: i32,
 }
 
 impl Nav {
@@ -153,6 +157,7 @@ pub struct SettingRow {
 
 /// Inputs for the Settings rows.
 pub struct SettingsInfo<'a> {
+    pub bt_powered: bool,
     pub phone: Option<&'a str>,
     pub phone_connected: bool,
     pub device_name: &'a str,
@@ -176,10 +181,11 @@ pub fn settings_rows(i: &SettingsInfo<'_>) -> Vec<SettingRow> {
         detail,
         action_label: action.to_string(),
     };
-    let phone_value = match (i.phone, i.phone_connected) {
-        (Some(p), true) => format!("{p} · Connected"),
-        (Some(p), false) => format!("{p} · Not connected"),
-        (None, _) => "Not paired".to_string(),
+    let phone_value = match (i.bt_powered, i.phone, i.phone_connected) {
+        (false, _, _) => "Off".to_string(),
+        (true, Some(p), true) => format!("{p} · Connected"),
+        (true, Some(p), false) => format!("{p} · Not connected"),
+        (true, None, _) => "On · No phone".to_string(),
     };
     let net = match i.network {
         NetworkLink::BtPan => "Online via phone",
@@ -210,15 +216,16 @@ pub fn settings_rows(i: &SettingsInfo<'_>) -> Vec<SettingRow> {
     vec![
         row(
             "bluetooth",
-            "Phone",
+            "Bluetooth",
             phone_value,
             2,
             format!(
                 "Your phone gives the Car Thing internet (Bluetooth tethering), Now Playing and the voice assistant. \
-                 To add another phone, make the Car Thing discoverable and pick “{}” in the phone's Bluetooth settings.",
+                 Open to turn Bluetooth on or off and pair a phone: pick it from the nearby list (iPhone: keep \
+                 Settings → Bluetooth open on it), or choose “{}” on an Android phone.",
                 i.device_name
             ),
-            "Pair a phone",
+            "Open",
         ),
         row(
             "globe",
@@ -296,7 +303,11 @@ pub fn settings_rows(i: &SettingsInfo<'_>) -> Vec<SettingRow> {
 /// Dial click on a Settings row.
 pub fn settings_activate(nav: &mut Nav, row: i32, spotify: &SpotifyLinkState) -> Effect {
     match row {
-        ROW_PHONE => Effect::Send(ShellCommand::BluetoothDiscoverable { seconds: 120 }),
+        ROW_PHONE => {
+            nav.bt_open = true;
+            nav.bt_focus = 0;
+            Effect::Send(ShellCommand::BluetoothScan { on: true })
+        }
         ROW_BRIGHTNESS => {
             nav.adjusting = !nav.adjusting;
             Effect::None
@@ -334,6 +345,10 @@ pub fn on_dial(nav: &mut Nav, delta: i32, brightness: u8, counts: Counts) -> Eff
             nav.focus = (nav.focus + delta).clamp(0, (counts.events - 1).max(0));
             Effect::None
         }
+        Screen::Settings if nav.bt_open => {
+            nav.bt_focus = (nav.bt_focus + delta).clamp(0, counts.bt_devices);
+            Effect::None
+        }
         Screen::Settings if nav.adjusting && nav.focus == ROW_BRIGHTNESS => {
             Effect::SetBrightness((brightness as i32 + delta * 5).clamp(10, 100))
         }
@@ -351,10 +366,12 @@ pub struct Counts {
     pub days: i32,
     pub events: i32,
     pub devices: i32,
+    /// Devices in the Settings → Bluetooth sheet.
+    pub bt_devices: i32,
 }
 
 /// Dial click on the open screen.
-pub fn on_click(nav: &mut Nav, spotify: &SpotifyLinkState, devices: &[SpotifyDeviceInfo]) -> Effect {
+pub fn on_click(nav: &mut Nav, spotify: &SpotifyLinkState, devices: &[SpotifyDeviceInfo], bt: &BluetoothState) -> Effect {
     let Some(screen) = nav.screen else { return Effect::None };
     match screen {
         Screen::NowPlaying if nav.devices_open => match devices.get(nav.device_focus.max(0) as usize) {
@@ -366,6 +383,7 @@ pub fn on_click(nav: &mut Nav, spotify: &SpotifyLinkState, devices: &[SpotifyDev
         },
         Screen::NowPlaying => Effect::Send(ShellCommand::MediaTogglePlay),
         Screen::Weather | Screen::Calendar => Effect::Send(ShellCommand::RefreshToday),
+        Screen::Settings if nav.bt_open => bt_activate(nav.bt_focus, bt),
         Screen::Settings => settings_activate(nav, nav.focus, spotify),
         Screen::Assistant => Effect::VoiceToggle,
     }
@@ -379,6 +397,10 @@ pub fn on_back(nav: &mut Nav, spotify: &SpotifyLinkState) -> Effect {
             nav.devices_open = false;
             Effect::None
         }
+        Some(Screen::Settings) if nav.bt_open => {
+            nav.bt_open = false;
+            Effect::Send(ShellCommand::BluetoothScan { on: false })
+        }
         Some(Screen::Settings) if nav.adjusting => {
             nav.adjusting = false;
             Effect::None
@@ -388,6 +410,35 @@ pub fn on_back(nav: &mut Nav, spotify: &SpotifyLinkState) -> Effect {
             nav.close();
             Effect::None
         }
+    }
+}
+
+/// Click in the Bluetooth sheet: item 0 flips the radio; a device pairs (unpaired) or
+/// reconnects (paired, not connected).
+pub fn bt_activate(item: i32, bt: &BluetoothState) -> Effect {
+    if item <= 0 {
+        return Effect::Send(ShellCommand::BluetoothSetPower { on: !bt.powered });
+    }
+    if !bt.powered || bt.pairing_with.is_some() {
+        return Effect::None;
+    }
+    match bt.devices.get(item as usize - 1) {
+        Some(d) if !d.paired => Effect::Send(ShellCommand::PairPhone { address: d.address.clone() }),
+        Some(d) if !d.connected => Effect::Send(ShellCommand::BluetoothConnect { address: d.address.clone() }),
+        _ => Effect::None,
+    }
+}
+
+/// Status line for a device in the Bluetooth sheet.
+pub fn bt_device_status(d: &BluetoothDevice, pairing_with: Option<&str>) -> &'static str {
+    if pairing_with == Some(d.name.as_str()) {
+        "Pairing…"
+    } else if d.connected {
+        "Connected"
+    } else if d.paired {
+        "Paired · click to connect"
+    } else {
+        "Click to pair"
     }
 }
 
@@ -545,7 +596,7 @@ mod tests {
         let mut nav = Nav::default();
         nav.open(Screen::NowPlaying);
         assert_eq!(on_dial(&mut nav, -2, 50, Counts::default()), Effect::Volume(-8));
-        assert_eq!(on_click(&mut nav, &spotify(false, false), &[]), Effect::Send(ShellCommand::MediaTogglePlay));
+        assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()), Effect::Send(ShellCommand::MediaTogglePlay));
         assert_eq!(on_back(&mut nav, &spotify(false, false)), Effect::None);
         assert_eq!(nav.screen, None);
     }
@@ -567,7 +618,7 @@ mod tests {
         on_dial(&mut nav, 3, 50, Counts { devices: 2, ..Default::default() });
         assert_eq!(nav.device_focus, 1, "wraps");
         assert_eq!(
-            on_click(&mut nav, &spotify(true, false), &devices),
+            on_click(&mut nav, &spotify(true, false), &devices, &BluetoothState::default()),
             Effect::Send(ShellCommand::SpotifyTransfer { device_id: "b".into() })
         );
         assert!(!nav.devices_open);
@@ -581,7 +632,7 @@ mod tests {
         nav.open(Screen::Settings);
         on_dial(&mut nav, 2, 60, Counts::default());
         assert_eq!(nav.focus, ROW_BRIGHTNESS);
-        assert_eq!(on_click(&mut nav, &spotify(false, false), &[]), Effect::None);
+        assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()), Effect::None);
         assert!(nav.adjusting);
         assert_eq!(on_dial(&mut nav, 2, 60, Counts::default()), Effect::SetBrightness(70));
         assert_eq!(on_dial(&mut nav, -20, 60, Counts::default()), Effect::SetBrightness(10), "never fully dark");
@@ -589,27 +640,64 @@ mod tests {
         assert!(!nav.adjusting && nav.screen.is_some(), "Back stops adjusting first");
 
         nav.focus = ROW_SPOTIFY;
-        assert_eq!(on_click(&mut nav, &spotify(false, false), &[]), Effect::Send(ShellCommand::SpotifyLinkStart));
-        assert_eq!(on_click(&mut nav, &spotify(false, true), &[]), Effect::Send(ShellCommand::SpotifyLinkCancel));
+        assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()), Effect::Send(ShellCommand::SpotifyLinkStart));
+        assert_eq!(on_click(&mut nav, &spotify(false, true), &[], &BluetoothState::default()), Effect::Send(ShellCommand::SpotifyLinkCancel));
         assert_eq!(on_back(&mut nav, &spotify(false, true)), Effect::Send(ShellCommand::SpotifyLinkCancel), "Back hides the QR");
-        assert_eq!(on_click(&mut nav, &spotify(true, false), &[]), Effect::Send(ShellCommand::SpotifyLogout));
+        assert_eq!(on_click(&mut nav, &spotify(true, false), &[], &BluetoothState::default()), Effect::Send(ShellCommand::SpotifyLogout));
         nav.focus = ROW_PHONE;
         assert_eq!(
-            on_click(&mut nav, &spotify(false, false), &[]),
-            Effect::Send(ShellCommand::BluetoothDiscoverable { seconds: 120 })
+            on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()),
+            Effect::Send(ShellCommand::BluetoothScan { on: true }),
+            "opens the Bluetooth sheet and scans"
         );
+        assert!(nav.bt_open);
+        assert_eq!(on_back(&mut nav, &spotify(false, false)), Effect::Send(ShellCommand::BluetoothScan { on: false }));
+        assert!(!nav.bt_open && nav.screen.is_some(), "Back closes the sheet first");
         for (row, effect) in [(ROW_WALLPAPER, Effect::NextWallpaper), (ROW_SETUP, Effect::ConfirmSetup), (ROW_MEMORY, Effect::FreeRam), (ROW_ASSISTANT, Effect::Open(Screen::Assistant))] {
             nav.focus = row;
-            assert_eq!(on_click(&mut nav, &spotify(false, false), &[]), effect);
+            assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()), effect);
         }
         on_dial(&mut nav, 50, 60, Counts::default());
         assert_eq!(nav.focus, SETTINGS_ROWS - 1, "stops at the last row");
     }
 
     #[test]
+    fn bluetooth_sheet_toggles_power_pairs_and_connects() {
+        let dev = |name: &str, paired, connected| BluetoothDevice {
+            address: format!("AA:{name}"),
+            name: name.into(),
+            paired,
+            connected,
+            is_phone: true,
+        };
+        let bt = BluetoothState {
+            powered: true,
+            devices: vec![dev("mine", true, true), dev("old", true, false), dev("new", false, false)],
+            ..BluetoothState::default()
+        };
+        let mut nav = Nav::default();
+        nav.open(Screen::Settings);
+        settings_activate(&mut nav, ROW_PHONE, &spotify(false, false));
+        assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &bt), Effect::Send(ShellCommand::BluetoothSetPower { on: false }));
+        on_dial(&mut nav, 9, 60, Counts { bt_devices: 3, ..Default::default() });
+        assert_eq!(nav.bt_focus, 3, "stops at the last device");
+        assert_eq!(bt_activate(3, &bt), Effect::Send(ShellCommand::PairPhone { address: "AA:new".into() }));
+        assert_eq!(bt_activate(2, &bt), Effect::Send(ShellCommand::BluetoothConnect { address: "AA:old".into() }));
+        assert_eq!(bt_activate(1, &bt), Effect::None, "already connected");
+        let off = BluetoothState { powered: false, ..bt.clone() };
+        assert_eq!(bt_activate(3, &off), Effect::None, "nothing to pair with the radio off");
+        assert_eq!(bt_activate(0, &off), Effect::Send(ShellCommand::BluetoothSetPower { on: true }));
+        let busy = BluetoothState { pairing_with: Some("new".into()), ..bt.clone() };
+        assert_eq!(bt_activate(3, &busy), Effect::None, "one pairing at a time");
+        assert_eq!(bt_device_status(&bt.devices[2], Some("new")), "Pairing…");
+        assert_eq!(bt_device_status(&bt.devices[1], None), "Paired · click to connect");
+    }
+
+    #[test]
     fn settings_rows_describe_the_device() {
         let sp = spotify(true, false);
         let rows = settings_rows(&SettingsInfo {
+            bt_powered: true,
             phone: Some("Pixel 9"),
             phone_connected: true,
             device_name: "ThingOS-4F2A",
@@ -638,12 +726,12 @@ mod tests {
         nav.open(Screen::Weather);
         on_dial(&mut nav, 10, 0, Counts { days: 7, ..Default::default() });
         assert_eq!(nav.focus, 6);
-        assert_eq!(on_click(&mut nav, &spotify(false, false), &[]), Effect::Send(ShellCommand::RefreshToday));
+        assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()), Effect::Send(ShellCommand::RefreshToday));
         nav.open(Screen::Calendar);
         on_dial(&mut nav, -3, 0, Counts { events: 4, ..Default::default() });
         assert_eq!(nav.focus, 0);
         nav.open(Screen::Assistant);
-        assert_eq!(on_click(&mut nav, &spotify(false, false), &[]), Effect::VoiceToggle);
+        assert_eq!(on_click(&mut nav, &spotify(false, false), &[], &BluetoothState::default()), Effect::VoiceToggle);
     }
 
     #[test]
