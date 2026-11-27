@@ -310,6 +310,11 @@ export component SuperbirdShell inherits Window {
     in-out property <string> onboarding_url: "";
     in-out property <string> onboarding_code: "";
     in-out property <image> onboarding_qr;
+    // Phones from the device's Bluetooth scan (names), the dial's pick, and pairing progress.
+    in-out property <[string]> onboarding_nearby: [];
+    in-out property <int> onboarding_nearby_focus: 0;
+    in-out property <string> onboarding_pairing_with: "";
+    in-out property <string> onboarding_pair_error: "";
     // App Library (slide-up drawer)
     in property <[UiAppTile]> library_items: [];
     in-out property <bool> library_open: false;
@@ -356,6 +361,7 @@ export component SuperbirdShell inherits Window {
     // First-boot phone setup
     callback onboarding_answer(bool);
     callback onboarding_skip();
+    callback onboarding_pair(int);
     // "Set up a phone again?" confirmation (requested by the Settings app)
     in-out property <bool> setup_confirm_visible: false;
     callback setup_confirm_answer(bool);
@@ -1699,34 +1705,108 @@ export component SuperbirdShell inherits Window {
                 under: #0b0e15e0;
             }
 
-            // 1. Pair: waiting for the phone
+            // 1. Pair: pick the phone from the device's scan (iPhones don't list this device
+            // in Settings, so the device starts the pairing).
             if root.onboarding_step == 0 && root.onboarding_passkey == "": Rectangle {
-                SbIcon { x: 28px; y: 36px; width: 44px; height: 44px; name: "bluetooth"; tint: #38bdf8; }
                 Text {
-                    x: 28px;
-                    y: 104px;
-                    width: 360px;
-                    text: "On your phone, open Settings → Bluetooth and choose:";
+                    x: 24px;
+                    y: 22px;
+                    width: 368px;
+                    text: "On your phone, open Settings → Bluetooth and keep it open. Then pick it here.";
                     color: #ffffffcc;
-                    font-size: 15px;
+                    font-size: 14px;
                     wrap: word-wrap;
                 }
-                Text {
-                    x: 28px;
-                    y: 160px;
-                    text: root.onboarding_device;
-                    color: #7dd3fc;
-                    font-size: 30px;
-                    font-weight: 700;
-                }
-                Text {
-                    x: 28px;
-                    y: 264px;
-                    width: 360px;
-                    text: "Keep this screen open. You'll be asked to confirm a code.";
-                    color: #ffffff80;
+                if root.onboarding_pair_error != "" && root.onboarding_pairing_with == "": Text {
+                    x: 24px;
+                    y: 64px;
+                    width: 368px;
+                    text: root.onboarding_pair_error;
+                    color: #fda4af;
                     font-size: 12px;
-                    wrap: word-wrap;
+                    overflow: elide;
+                }
+
+                if root.onboarding_pairing_with != "": Rectangle {
+                    SbIcon { x: 24px; y: 104px; width: 40px; height: 40px; name: "bluetooth"; tint: #38bdf8; }
+                    Text {
+                        x: 80px;
+                        y: 104px;
+                        width: 312px;
+                        text: "Pairing with " + root.onboarding_pairing_with + "…";
+                        color: #ffffff;
+                        font-size: 17px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 80px;
+                        y: 130px;
+                        width: 312px;
+                        text: "Tap Pair on your phone when it asks.";
+                        color: #ffffffa6;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.onboarding_pairing_with == "" && root.onboarding_nearby.length == 0: Text {
+                    x: 24px;
+                    y: 120px;
+                    width: 368px;
+                    text: "Looking for phones…";
+                    color: #ffffff80;
+                    font-size: 15px;
+                }
+
+                for name[k] in root.onboarding_nearby: Rectangle {
+                    property <bool> focused: k == root.onboarding_nearby_focus;
+                    visible: root.onboarding_pairing_with == "";
+                    x: 16px;
+                    y: 86px + k * 44px;
+                    width: 384px;
+                    height: 40px;
+                    border-radius: 12px;
+                    background: focused ? #38bdf8 : #ffffff12;
+                    SbIcon { x: 12px; y: 10px; width: 20px; height: 20px; name: "phone"; tint: focused ? #08121e : #ffffffcc; }
+                    Text {
+                        x: 44px;
+                        width: parent.width - 120px;
+                        height: parent.height;
+                        text: name;
+                        color: focused ? #08121e : #ffffff;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if focused: Text {
+                        x: parent.width - 76px;
+                        width: 64px;
+                        height: parent.height;
+                        text: "Pair";
+                        color: #08121e;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.onboarding_pair(k); }
+                    }
+                }
+
+                Text {
+                    x: 24px;
+                    y: 308px;
+                    width: 368px;
+                    text: root.onboarding_nearby.length > 0 && root.onboarding_pairing_with == ""
+                        ? "Turn the dial to choose · Click to pair"
+                        : "Android: you can also pick " + root.onboarding_device + " on the phone.";
+                    color: #ffffff73;
+                    font-size: 12px;
+                    overflow: elide;
                 }
             }
 

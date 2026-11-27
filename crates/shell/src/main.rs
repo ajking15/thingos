@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::Result;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use superbird_protocol::{
     DaemonEvent, HardwareButton, InputEvent, NetworkLink, OnboardingStep, PressKind, ShellCommand, VoicePhase, WidgetColor,
     WidgetTextStyle,
@@ -158,6 +158,12 @@ fn sync_onboarding(ui: &SuperbirdShell, st: &HomescreenState) {
     ui.set_onboarding_phone(SharedString::from(o.phone_name.as_deref().unwrap_or("your phone")));
     ui.set_onboarding_passkey(SharedString::from(o.passkey.map(format_passkey).unwrap_or_default()));
     ui.set_onboarding_code(SharedString::from(o.setup_code.as_str()));
+    let names: Vec<SharedString> = o.nearby.iter().map(|p| SharedString::from(p.name.as_str())).collect();
+    let focus = ui.get_onboarding_nearby_focus().clamp(0, (names.len() as i32 - 1).max(0));
+    ui.set_onboarding_nearby_focus(focus);
+    ui.set_onboarding_nearby(slint::ModelRc::new(slint::VecModel::from(names)));
+    ui.set_onboarding_pairing_with(SharedString::from(o.pairing_with.as_deref().unwrap_or("")));
+    ui.set_onboarding_pair_error(SharedString::from(o.pair_error.as_deref().unwrap_or("")));
     let url = o.setup_url.clone().unwrap_or_default();
     ui.set_onboarding_url(SharedString::from(url.as_str()));
     if !url.is_empty() {
@@ -904,7 +910,20 @@ fn main() -> Result<()> {
                                     // pairing request; everything else waits until setup ends.
                                     if ui.get_onboarding_visible() {
                                         let pairing = !ui.get_onboarding_passkey().is_empty();
+                                        // Picking a phone from the scan (pairing step, nothing pending).
+                                        let picking = !pairing
+                                            && ui.get_onboarding_step() == 0
+                                            && ui.get_onboarding_pairing_with().is_empty()
+                                            && ui.get_onboarding_nearby().row_count() > 0;
                                         match input {
+                                            InputEvent::DialRotate { delta } if picking => {
+                                                let last = ui.get_onboarding_nearby().row_count() as i32 - 1;
+                                                let next = (ui.get_onboarding_nearby_focus() + delta.signum()).clamp(0, last);
+                                                ui.set_onboarding_nearby_focus(next);
+                                            }
+                                            InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } if picking => {
+                                                ui.invoke_onboarding_pair(ui.get_onboarding_nearby_focus());
+                                            }
                                             InputEvent::Button { button: HardwareButton::DialClick, kind: PressKind::Short } if pairing => {
                                                 let _ = ipc_tx.send(ShellCommand::ConfirmPairing { accept: true });
                                             }
@@ -1911,6 +1930,21 @@ fn main() -> Result<()> {
         let ipc_tx = ipc_tx.clone();
         ui.on_onboarding_answer(move |accept| {
             let _ = ipc_tx.send(ShellCommand::ConfirmPairing { accept });
+        });
+    }
+    {
+        let ipc_tx = ipc_tx.clone();
+        let state = state.clone();
+        ui.on_onboarding_pair(move |idx| {
+            let address = state
+                .borrow()
+                .onboarding
+                .as_ref()
+                .and_then(|o| o.nearby.get(idx.max(0) as usize))
+                .map(|p| p.address.clone());
+            if let Some(address) = address {
+                let _ = ipc_tx.send(ShellCommand::PairPhone { address });
+            }
         });
     }
     {

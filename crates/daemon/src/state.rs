@@ -243,6 +243,20 @@ impl AppState {
     pub fn start_onboarding(&self) {
         #[cfg(target_os = "linux")]
         crate::hardware::bt_setup::spawn(self.clone());
+        // Host dev only: `SUPERBIRD_DEV_NEARBY="iPhone,Pixel 9"` fakes the phone scan so the
+        // pairing screen can be tried without Bluetooth.
+        #[cfg(not(target_os = "linux"))]
+        if let Ok(names) = std::env::var("SUPERBIRD_DEV_NEARBY") {
+            let phones = names
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .enumerate()
+                .map(|(i, n)| superbird_protocol::NearbyPhone { address: format!("02:00:00:00:00:{i:02X}"), name: n.into() })
+                .collect();
+            let state = self.clone();
+            tokio::spawn(async move { state.onboarding.set_nearby(phones).await });
+        }
         let state = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
@@ -671,6 +685,14 @@ impl AppState {
             ShellCommand::ConfirmPairing { accept } => {
                 drop(st);
                 self.onboarding.answer_pairing(accept).await;
+                return;
+            }
+            ShellCommand::PairPhone { address } => {
+                drop(st);
+                #[cfg(target_os = "linux")]
+                tokio::spawn(crate::hardware::bt_setup::pair_phone(self.clone(), address));
+                #[cfg(not(target_os = "linux"))]
+                tracing::info!(%address, "Host dev: Bluetooth pairing is only available on the device");
                 return;
             }
             ShellCommand::VoiceStart => {

@@ -173,6 +173,25 @@ pub struct OnboardingState {
     pub setup_url: Option<String>,
     /// One-time code that authorizes the setup page; shown so it can be typed if needed.
     pub setup_code: String,
+    /// Phones found by the device's own Bluetooth scan while waiting to pair, strongest
+    /// signal first. iPhones don't list devices like this one in Settings, so the user picks
+    /// their phone here instead (`ShellCommand::PairPhone`).
+    #[serde(default)]
+    pub nearby: Vec<NearbyPhone>,
+    /// Name of the phone the device is pairing with right now.
+    #[serde(default)]
+    pub pairing_with: Option<String>,
+    /// Why the last pairing attempt failed, until the next attempt.
+    #[serde(default)]
+    pub pair_error: Option<String>,
+}
+
+/// A phone seen by the device's Bluetooth scan during setup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NearbyPhone {
+    /// Bluetooth address, `AA:BB:CC:DD:EE:FF`.
+    pub address: String,
+    pub name: String,
 }
 
 /// Push-to-talk voice assistant: the device mic is passed to the phone's assistant
@@ -328,6 +347,8 @@ pub enum ShellCommand {
     UserActivity,
     /// Answer to an on-screen Bluetooth pairing confirmation (passkey match).
     ConfirmPairing { accept: bool },
+    /// Pair with a phone from `OnboardingState::nearby` (the device starts the pairing).
+    PairPhone { address: String },
     /// Skip first-boot setup (it can be re-run later).
     SkipOnboarding,
     /// Run phone setup again, after the user confirmed on the device.
