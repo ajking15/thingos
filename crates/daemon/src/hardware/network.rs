@@ -77,6 +77,43 @@ pub fn read_ifaces(root: &Path) -> Option<Vec<Iface>> {
     Some(out)
 }
 
+/// The first up Bluetooth tethering interface (`bnep*`) and whether it has an IPv4 address
+/// yet (from the phone's DHCP). `None` when there is no such link.
+pub fn tethering_link() -> Option<(String, bool)> {
+    let ifaces = read_ifaces(Path::new("/sys/class/net"))?;
+    let name = ifaces.into_iter().find(|i| i.up && i.name.starts_with("bnep"))?.name;
+    let has_v4 = has_ipv4(&name);
+    Some((name, has_v4))
+}
+
+/// Whether `name` has an IPv4 address (getifaddrs).
+fn has_ipv4(name: &str) -> bool {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list` with a linked list we only read and then free.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return false;
+    }
+    let mut found = false;
+    let mut cur = list;
+    while !cur.is_null() {
+        // SAFETY: `cur` is a node of the list getifaddrs returned and hasn't been freed.
+        let ifa = unsafe { &*cur };
+        if !ifa.ifa_addr.is_null() && !ifa.ifa_name.is_null() {
+            // SAFETY: both pointers were checked and point into the list's memory.
+            let family = unsafe { (*ifa.ifa_addr).sa_family } as i32;
+            let ifname = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) };
+            if family == libc::AF_INET && ifname.to_bytes() == name.as_bytes() {
+                found = true;
+                break;
+            }
+        }
+        cur = ifa.ifa_next;
+    }
+    // SAFETY: `list` came from getifaddrs above.
+    unsafe { libc::freeifaddrs(list) };
+    found
+}
+
 /// Current network link. On hosts without sysfs (macOS dev) the host's own network is
 /// assumed to be up and reported as [`NetworkLink::Other`]. `SUPERBIRD_NETWORK`
 /// (`offline`, `usb`, `bt_pan`, `wifi`, `other`) forces it, for testing setup screens.
@@ -135,6 +172,13 @@ mod tests {
         assert_eq!(classify(&[up("rndis0")]), NetworkLink::Usb);
         let odd = Iface { name: "gadget7".into(), up: true, gadget: true };
         assert_eq!(classify(&[odd]), NetworkLink::Usb);
+    }
+
+    #[test]
+    fn loopback_has_ipv4_and_a_missing_link_does_not() {
+        let lo = if cfg!(target_os = "macos") { "lo0" } else { "lo" };
+        assert!(has_ipv4(lo));
+        assert!(!has_ipv4("bnep-nope"));
     }
 
     #[test]

@@ -88,6 +88,26 @@ pub fn class_is_phone(class: u32) -> bool {
 /// Spacing between tethering (`Network1.Connect("nap")`) attempts while offline.
 pub const PAN_RETRY: Duration = Duration::from_secs(10);
 
+/// A tethering link (`bnep*`) that has no IPv4 address after this long is restarted: the
+/// Bluetooth side is up but the phone never handed out an address, so no data can flow.
+pub const PAN_ADDRESS_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The device to tether through on this attempt. A connected one that offers tethering wins;
+/// otherwise the paired devices that offer it take turns, so a second phone gets tried when
+/// the first is away or has its hotspot off.
+pub fn pan_target(devices: &[BtDevice], attempt: usize) -> Option<&BtDevice> {
+    let candidates: Vec<&BtDevice> = devices.iter().filter(|d| d.paired && d.has_network).collect();
+    if let Some(connected) = candidates.iter().find(|d| d.connected) {
+        return Some(connected);
+    }
+    (!candidates.is_empty()).then(|| candidates[attempt % candidates.len()])
+}
+
+/// The tethering link has been up without an address for too long.
+pub fn pan_stalled(up_without_address_since: Option<Instant>, now: Instant) -> bool {
+    up_without_address_since.is_some_and(|t| now.saturating_duration_since(t) >= PAN_ADDRESS_TIMEOUT)
+}
+
 /// Whether to try connecting the phone's tethering now.
 pub fn should_try_pan(network_offline: bool, phone: Option<&BtDevice>, last_try: Option<Instant>, now: Instant) -> bool {
     network_offline
@@ -188,5 +208,28 @@ mod tests {
         assert!(!should_try_pan(false, Some(&phone), None, t0), "already online");
         assert!(!should_try_pan(true, Some(&dev("buds", true, true, false)), None, t0));
         assert!(!should_try_pan(true, None, None, t0));
+    }
+
+    #[test]
+    fn tethering_takes_turns_between_paired_phones() {
+        let iphone = dev("iphone", true, false, true);
+        let fold = dev("fold", true, false, true);
+        let buds = dev("buds", true, false, false);
+        let devices = vec![buds.clone(), iphone.clone(), fold.clone()];
+        let tried: Vec<&str> = (0..4).map(|i| pan_target(&devices, i).unwrap().name.as_str()).collect();
+        assert_eq!(tried, ["iphone", "fold", "iphone", "fold"]);
+
+        let connected_fold = dev("fold", true, true, true);
+        let devices = vec![iphone, connected_fold];
+        assert_eq!(pan_target(&devices, 0).unwrap().name, "fold", "a connected phone wins");
+        assert_eq!(pan_target(&[buds], 0), None, "nothing offers tethering");
+    }
+
+    #[test]
+    fn a_link_without_an_address_is_restarted_after_the_timeout() {
+        let t0 = Instant::now();
+        assert!(!pan_stalled(None, t0 + PAN_ADDRESS_TIMEOUT));
+        assert!(!pan_stalled(Some(t0), t0 + Duration::from_secs(5)));
+        assert!(pan_stalled(Some(t0), t0 + PAN_ADDRESS_TIMEOUT));
     }
 }

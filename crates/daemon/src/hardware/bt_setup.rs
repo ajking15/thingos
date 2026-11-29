@@ -19,7 +19,9 @@ use superbird_protocol::{BluetoothState, NetworkLink};
 use tracing::{debug, info, warn};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::bt_devices::{choose_phone, class_is_phone, nearby_phones, settings_devices, should_try_pan, BtDevice};
+use super::bt_devices::{
+    choose_phone, class_is_phone, nearby_phones, pan_stalled, pan_target, settings_devices, should_try_pan, BtDevice,
+};
 use crate::state::AppState;
 
 const AGENT_PATH: &str = "/org/thingos/agent";
@@ -358,6 +360,10 @@ async fn run(state: AppState) -> zbus::Result<()> {
     let mut last_pan: Option<Instant> = None;
     // Last tethering failure logged, so a phone without its hotspot on doesn't flood the log.
     let mut last_pan_error: Option<String> = None;
+    // Rotates tethering attempts between paired phones (see `pan_target`).
+    let mut pan_attempt: usize = 0;
+    // When the current `bnep*` link was first seen without an IPv4 address.
+    let mut pan_no_address_since: Option<Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! {
@@ -430,9 +436,30 @@ async fn run(state: AppState) -> zbus::Result<()> {
         // A USB link to a computer isn't internet, so keep trying the phone's hotspot then too.
         let needs_internet = matches!(state.inner.lock().await.network, NetworkLink::Offline | NetworkLink::Usb);
         let now = Instant::now();
-        if should_try_pan(needs_internet, phone.as_ref(), last_pan, now) {
+
+        // A tethering link the phone never gave an address carries no data: drop it so the
+        // next attempt starts over (the phone's DHCP sometimes misses the first request).
+        match super::network::tethering_link() {
+            Some((iface, false)) => {
+                let since = *pan_no_address_since.get_or_insert(now);
+                if pan_stalled(Some(since), now) {
+                    warn!(%iface, "Phone tethering link got no address; restarting it");
+                    for d in devices.iter().filter(|d| d.connected && d.has_network) {
+                        if let Ok(net) = zbus::Proxy::new(&conn, "org.bluez", d.path.as_str(), "org.bluez.Network1").await {
+                            let _ = net.call::<_, _, ()>("Disconnect", &()).await;
+                        }
+                    }
+                    pan_no_address_since = None;
+                    last_pan = None;
+                }
+            }
+            _ => pan_no_address_since = None,
+        }
+
+        let target = if powered { pan_target(&devices, pan_attempt) } else { None };
+        if should_try_pan(needs_internet, target, last_pan, now) {
             last_pan = Some(now);
-            let p = phone.as_ref().expect("checked by should_try_pan");
+            let p = target.expect("checked by should_try_pan");
             let net = zbus::Proxy::new(&conn, "org.bluez", p.path.as_str(), "org.bluez.Network1").await?;
             match net.call::<_, _, String>("Connect", &("nap",)).await {
                 Ok(iface) => {
@@ -445,6 +472,7 @@ async fn run(state: AppState) -> zbus::Result<()> {
                 // phone accepts the link, finds nothing to serve and drops it, so the device
                 // shows "Connected" for a moment, then "Paired".
                 Err(err) => {
+                    pan_attempt = pan_attempt.wrapping_add(1);
                     let text = err.to_string();
                     if last_pan_error.as_deref() != Some(text.as_str()) {
                         info!(err = %text, phone = %p.name, "Phone tethering refused; is its hotspot on?");
