@@ -427,6 +427,9 @@ pub fn bt_activate(item: i32, bt: &BluetoothState) -> Effect {
         // A phone paired while its tethering was off never offers internet: forget it so it
         // can be paired again with tethering on.
         Some(d) if d.is_phone && !d.can_tether => Effect::Send(ShellCommand::BluetoothForget { address: d.address.clone() }),
+        // The last connect failed (often because the phone forgot this Car Thing): forget it
+        // here too so the two can pair again.
+        Some(d) if d.paired && d.connect_failed => Effect::Send(ShellCommand::BluetoothForget { address: d.address.clone() }),
         Some(d) if !d.connected => Effect::Send(ShellCommand::BluetoothConnect { address: d.address.clone() }),
         _ => Effect::None,
     }
@@ -440,6 +443,8 @@ pub fn bt_device_status(d: &BluetoothDevice, pairing_with: Option<&str>) -> &'st
         "No internet sharing · click to forget, then pair again"
     } else if d.connected {
         "Connected"
+    } else if d.paired && d.connect_failed {
+        "Couldn't connect · click to forget, then pair again"
     } else if d.paired && d.is_phone {
         "Paired · turn on its hotspot / Bluetooth tethering"
     } else if d.paired {
@@ -677,6 +682,7 @@ mod tests {
             connected,
             is_phone: true,
             can_tether: true,
+            connect_failed: false,
         };
         let bt = BluetoothState {
             powered: true,
@@ -703,6 +709,10 @@ mod tests {
         assert_eq!(bt_device_status(&no_tether, None), "No internet sharing · click to forget, then pair again");
         let bt2 = BluetoothState { devices: vec![no_tether], ..bt.clone() };
         assert_eq!(bt_activate(1, &bt2), Effect::Send(ShellCommand::BluetoothForget { address: "AA:old".into() }));
+        let failed = BluetoothDevice { connect_failed: true, ..bt.devices[1].clone() };
+        assert_eq!(bt_device_status(&failed, None), "Couldn't connect · click to forget, then pair again");
+        let bt3 = BluetoothState { devices: vec![failed], ..bt.clone() };
+        assert_eq!(bt_activate(1, &bt3), Effect::Send(ShellCommand::BluetoothForget { address: "AA:old".into() }));
     }
 
     #[test]

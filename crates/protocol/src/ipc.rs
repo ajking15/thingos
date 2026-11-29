@@ -220,7 +220,7 @@ pub struct BluetoothState {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BluetoothDevice {
     /// `AA:BB:CC:DD:EE:FF`.
     pub address: String,
@@ -233,6 +233,10 @@ pub struct BluetoothDevice {
     /// again after turning it on.
     #[serde(default)]
     pub can_tether: bool,
+    /// The last connect from Settings failed. Usually the phone forgot this Car Thing (its
+    /// half of the pairing is gone), so the row offers to forget the device here too.
+    #[serde(default)]
+    pub connect_failed: bool,
 }
 
 /// A phone seen by the device's Bluetooth scan during setup.

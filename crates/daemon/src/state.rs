@@ -267,6 +267,7 @@ impl AppState {
                     connected: false,
                     is_phone: true,
                     can_tether: false,
+                    connect_failed: false,
                 })
                 .collect();
             let state = self.clone();

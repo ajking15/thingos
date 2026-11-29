@@ -29,6 +29,8 @@ struct Inner {
     scan_until: Option<Instant>,
     /// Last connect failure, until the next action.
     error: Option<String>,
+    /// Address whose last connect from Settings failed (shown as "click to forget").
+    failed: Option<String>,
     state: BluetoothState,
     last_sent: Option<BluetoothState>,
 }
@@ -56,6 +58,7 @@ impl BtControl {
                 powered: persisted.powered,
                 scan_until: None,
                 error: None,
+                failed: None,
                 state: BluetoothState { powered: persisted.powered, ..BluetoothState::default() },
                 last_sent: None,
             }),
@@ -116,9 +119,20 @@ impl BtControl {
         self.inner.lock().await.error.clone()
     }
 
+    /// Remembers (or clears) the device whose last connect from Settings failed.
+    pub async fn set_failed(&self, address: Option<String>) {
+        self.inner.lock().await.failed = address;
+    }
+
     /// Replaces the published state (from the BlueZ loop) and emits it if it changed.
-    pub async fn update(&self, state: BluetoothState) {
-        self.inner.lock().await.state = state;
+    pub async fn update(&self, mut state: BluetoothState) {
+        {
+            let mut g = self.inner.lock().await;
+            for d in &mut state.devices {
+                d.connect_failed = d.paired && !d.connected && g.failed.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&d.address));
+            }
+            g.state = state;
+        }
         self.emit_if_changed().await;
     }
 
@@ -176,6 +190,27 @@ mod tests {
         bt.request_scan(true).await;
         bt.set_powered(false).await;
         assert!(!bt.scan_requested().await, "no scanning with the radio off");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_connect_marks_that_paired_device() {
+        let dir = temp_dir("failed");
+        let (tx, _rx) = broadcast::channel(16);
+        let bt = BtControl::new(&dir, tx);
+        let dev = |address: &str| superbird_protocol::BluetoothDevice {
+            address: address.into(),
+            name: address.into(),
+            paired: true,
+            ..Default::default()
+        };
+        bt.set_failed(Some("aa:01".into())).await;
+        bt.update(BluetoothState { devices: vec![dev("AA:01"), dev("AA:02")], ..BluetoothState::default() }).await;
+        let s = bt.snapshot().await;
+        assert!(s.devices[0].connect_failed && !s.devices[1].connect_failed);
+        bt.set_failed(None).await;
+        bt.update(s).await;
+        assert!(!bt.snapshot().await.devices[0].connect_failed);
         let _ = std::fs::remove_dir_all(dir);
     }
 

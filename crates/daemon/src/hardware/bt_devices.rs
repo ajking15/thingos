@@ -75,6 +75,7 @@ pub fn settings_devices(devices: &[BtDevice]) -> Vec<BluetoothDevice> {
             connected: d.connected,
             is_phone: d.is_phone,
             can_tether: d.has_network,
+            connect_failed: false,
         })
         .collect()
 }

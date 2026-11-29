@@ -2,7 +2,7 @@
 //!
 //! The Car Thing has no Wi-Fi radio (its BCM20703A2 is Bluetooth-only), so the device
 //! normally reaches the internet through Bluetooth PAN tethering (`bnep*`) from the paired
-//! phone, or over USB gadget networking (`usb*`) to a computer. A USB Wi-Fi dongle in host
+//! phone, or over USB gadget networking (`usb*`, `uncm*`, ...) to a computer. A USB Wi-Fi dongle in host
 //! mode (`wl*`) is also possible.
 
 use std::fs;
@@ -16,6 +16,13 @@ pub struct Iface {
     pub name: String,
     /// `operstate` is `up`, or `unknown` with carrier (common for USB gadget links).
     pub up: bool,
+    /// A USB gadget link to a computer (sysfs `DEVTYPE=gadget`), whatever its name.
+    pub gadget: bool,
+}
+
+/// USB gadget interface names: the BSP names its NCM link `uncm0`, others use `usb0`/`ncm0`/`rndis0`.
+fn gadget_name(name: &str) -> bool {
+    ["usb", "ncm", "uncm", "rndis"].iter().any(|p| name.starts_with(p))
 }
 
 /// Picks the link the device is most likely using to reach the internet.
@@ -27,7 +34,7 @@ pub fn classify(ifaces: &[Iface]) -> NetworkLink {
             "lo" => continue,
             n if n.starts_with("bnep") => NetworkLink::BtPan,
             n if n.starts_with("wl") => NetworkLink::Wifi,
-            n if n.starts_with("usb") || n.starts_with("ncm") => NetworkLink::Usb,
+            n if iface.gadget || gadget_name(n) => NetworkLink::Usb,
             _ => NetworkLink::Other,
         };
         if rank(link) > rank(best) {
@@ -60,8 +67,10 @@ pub fn read_ifaces(root: &Path) -> Option<Vec<Iface>> {
         let dir = entry.path();
         let oper = read_trimmed(&dir.join("operstate")).unwrap_or_default();
         let carrier = read_trimmed(&dir.join("carrier")).as_deref() == Some("1");
+        let gadget = fs::read_to_string(dir.join("uevent")).is_ok_and(|u| u.lines().any(|l| l.trim() == "DEVTYPE=gadget"));
         out.push(Iface {
             up: oper == "up" || (oper == "unknown" && carrier),
+            gadget,
             name,
         });
     }
@@ -97,11 +106,11 @@ mod tests {
     use super::*;
 
     fn up(name: &str) -> Iface {
-        Iface { name: name.into(), up: true }
+        Iface { name: name.into(), up: true, gadget: false }
     }
 
     fn down(name: &str) -> Iface {
-        Iface { name: name.into(), up: false }
+        Iface { name: name.into(), up: false, gadget: false }
     }
 
     #[test]
@@ -118,13 +127,26 @@ mod tests {
         assert_eq!(classify(&[up("eth0")]), NetworkLink::Other);
     }
 
+    /// The BSP's USB link is `uncm0`; treating it as internet meant tethering was never tried
+    /// while plugged into a computer, so phones dropped the idle Bluetooth link.
+    #[test]
+    fn usb_gadget_links_are_not_internet() {
+        assert_eq!(classify(&[up("uncm0")]), NetworkLink::Usb);
+        assert_eq!(classify(&[up("rndis0")]), NetworkLink::Usb);
+        let odd = Iface { name: "gadget7".into(), up: true, gadget: true };
+        assert_eq!(classify(&[odd]), NetworkLink::Usb);
+    }
+
     #[test]
     fn reads_sysfs_layout() {
         let root = std::env::temp_dir().join(format!("thingos-net-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for (name, oper, carrier) in [("lo", "unknown", "1"), ("usb0", "unknown", "1"), ("bnep0", "down", "0")] {
+        for (name, oper, carrier) in [("lo", "unknown", "1"), ("eth9", "unknown", "1"), ("bnep0", "down", "0")] {
             let dir = root.join(name);
             fs::create_dir_all(&dir).unwrap();
+            if name == "eth9" {
+                fs::write(dir.join("uevent"), "DEVTYPE=gadget\nINTERFACE=eth9\n").unwrap();
+            }
             fs::write(dir.join("operstate"), format!("{oper}\n")).unwrap();
             fs::write(dir.join("carrier"), format!("{carrier}\n")).unwrap();
         }

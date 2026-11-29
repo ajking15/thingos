@@ -141,6 +141,7 @@ pub async fn forget_device(state: AppState, address: String) {
     match result {
         Ok(name) => {
             info!(%name, "Forgot Bluetooth device");
+            state.bt.set_failed(None).await;
             state.bt.set_error(Some(format!("Forgot {name}. Also forget this Car Thing on the phone, then pair again."))).await;
         }
         Err(err) => {
@@ -175,13 +176,17 @@ pub async fn connect_device(state: AppState, address: String) {
         Ok(name) => {
             info!(%name, "Connected from Settings");
             state.bt.set_error(None).await;
+            state.bt.set_failed(None).await;
         }
         Err(err) => {
             warn!(%err, %address, "Connect from Settings failed");
             let msg = if err.to_string().contains("not found") {
                 "That device is out of range."
             } else {
-                "Couldn't connect. Turn on Personal Hotspot (iPhone) or Bluetooth tethering (Android)."
+                // BlueZ reports a phone that deleted its half of the pairing ("PIN or key
+                // missing") as a plain I/O error, so offer forgetting for any failure.
+                state.bt.set_failed(Some(address.clone())).await;
+                "Couldn't connect. Check its Personal Hotspot / Bluetooth tethering is on. If the phone forgot this Car Thing, click it again to forget it here, then pair again."
             };
             state.bt.set_error(Some(msg.into())).await;
         }
@@ -434,6 +439,7 @@ async fn run(state: AppState) -> zbus::Result<()> {
                     info!(%iface, phone = %p.name, "Connected to phone tethering");
                     last_pan_error = None;
                     state.bt.set_error(None).await;
+                    state.bt.set_failed(None).await;
                 }
                 // Normal until the user turns on Personal Hotspot / Bluetooth tethering. The
                 // phone accepts the link, finds nothing to serve and drops it, so the device
